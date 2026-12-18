@@ -26,6 +26,17 @@ One view, per project, laid out as an editor:
   (blue), delegated (amber, dashed) or workflow step (green). A line into a working agent moves.
   The arrow on a thread's card folds its agents away.
 
+While agents work, their tool calls show live:
+
+- A working agent's card says what it is doing: editing or reading a file, running a command,
+  searching.
+- The file tree marks the file each agent in that checkout is on, and the folders it is in. Files
+  it edited earlier in the same turn say "edited". The marks clear when the agent stops.
+- The bar above an open file names any agent editing it.
+
+Following an agent streams its thread, so at most 12 are followed, the most recently active first.
+An agent that reads files through shell commands shows the command, not the file.
+
 Clicking an agent shows the checkout it works in; double-clicking opens its thread. Until one is
 picked, the code is that of the thread opened last.
 
@@ -60,7 +71,7 @@ Then in T3 Code: **View → Use Custom Frontend…**, paste or browse to `apps/w
 
 ## Roadmap
 
-1. Live file activity: highlight the files each agent is reading or editing, from its tool calls.
+1. Follow mode: the open file moves with the selected agent as it edits.
 2. Timeline: a strip per agent showing when it worked, waited, and finished.
 
 ## Staying current

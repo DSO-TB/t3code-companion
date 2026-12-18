@@ -19,11 +19,14 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { type ChangeSource, ChangesPane } from "./ChangesPane";
 import { turnBreakdowns } from "./changes.logic";
+import { type FilePresence, occupiedFolders } from "./liveActivity.logic";
 
 const DiffPanel = lazy(() => import("../DiffPanel"));
 const FileBrowserPanel = lazy(() => import("../files/FileBrowserPanel"));
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 
+/** The working dot's color, for the tree, which draws in its own shadow root. */
+const WORKING_COLOR = "var(--color-emerald-500)";
 const TREE_MIN_WIDTH = 180;
 const TREE_MAX_WIDTH = 560;
 
@@ -62,6 +65,8 @@ export function CodeWorkspace(props: {
   readonly worktreeOf: string | null;
   /** Changes when any agent in this checkout starts or stops. */
   readonly checkoutActivity: string;
+  /** Where working agents are in this checkout, by path from its root. */
+  readonly presence: ReadonlyMap<string, FilePresence>;
   readonly showTree: boolean;
   readonly openPath: string | null;
   readonly onOpenPath: (relativePath: string) => void;
@@ -134,6 +139,32 @@ export function CodeWorkspace(props: {
     if (changed !== undefined) showChange({ kind: "uncommitted" }, changed.path);
     else showChange(focus.source, null);
   };
+  const folders = occupiedFolders(props.presence);
+  const rowNote = (path: string, expanded: boolean) => {
+    const inside = expanded ? undefined : folders.get(path);
+    if (inside !== undefined) {
+      return { text: "●", title: inside.join(", "), color: WORKING_COLOR };
+    }
+    const file = props.presence.get(path);
+    if (file === undefined) return null;
+    if (file.here.length > 1) {
+      return {
+        text: gt`● ${{ count: file.here.length }} agents`,
+        title: file.here.join(", "),
+        color: WORKING_COLOR,
+      };
+    }
+    if (file.here.length === 1) {
+      return {
+        text: file.editing ? gt`● editing` : gt`● reading`,
+        title: file.here.join(", "),
+        color: WORKING_COLOR,
+      };
+    }
+    return file.editedBy.length > 0 ? { text: gt`edited`, title: file.editedBy.join(", ") } : null;
+  };
+  const openFileEditors =
+    props.openPath === null ? [] : (props.presence.get(props.openPath)?.editedBy ?? []);
   const saving = props.openPath !== null && pendingPaths.has(props.openPath);
 
   return (
@@ -154,8 +185,16 @@ export function CodeWorkspace(props: {
         </span>
         <span className="min-w-0 flex-1 truncate font-mono opacity-80">{props.cwd}</span>
         {mode.main === "edit" && props.openPath !== null ? (
-          <span role="status" className="shrink-0">
-            {saving ? <T>Saving…</T> : <T>Edits save as you type</T>}
+          <span role="status" className="max-w-1/2 shrink-0 truncate">
+            {saving ? (
+              <T>Saving…</T>
+            ) : openFileEditors.length > 0 ? (
+              <span className="text-warning-foreground">
+                {gt`Being edited by ${{ agents: openFileEditors.join(", ") }}`}
+              </span>
+            ) : (
+              <T>Edits save as you type</T>
+            )}
           </span>
         ) : null}
         <ToggleGroup
@@ -224,6 +263,7 @@ export function CodeWorkspace(props: {
                     selectedPathRevealId={selection.revealId}
                     onOpenFile={editFile}
                     workspaceMutationId={revision}
+                    rowNote={rowNote}
                   />
                 </Suspense>
               )}

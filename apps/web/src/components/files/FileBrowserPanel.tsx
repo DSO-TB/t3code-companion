@@ -69,6 +69,14 @@ interface FileBrowserPanelProps {
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
   answersPanelFind?: boolean;
+  /** A short label to show on a row, such as who is editing the file. Asked for rows on screen. */
+  rowNote?: ((path: string, expanded: boolean) => FileRowNote | null) | undefined;
+}
+
+export interface FileRowNote {
+  readonly text: string;
+  readonly title: string;
+  readonly color?: string;
 }
 
 function treePath(entry: ProjectEntry): string {
@@ -184,6 +192,7 @@ export default function FileBrowserPanel({
   workspaceMutationId,
   hostFolder = false,
   answersPanelFind = false,
+  rowNote,
 }: FileBrowserPanelProps) {
   const panelPath = (relativePath: string) =>
     hostFolder ? joinHostPath(cwd, relativePath) : relativePath;
@@ -329,6 +338,7 @@ export default function FileBrowserPanel({
   );
 
   const loadingDirectoriesRef = useRef(loadingDirectories);
+  const rowNoteRef = useRef(rowNote);
   const revalidateDirectory = useStableCallback(revalidate);
   const dragMention = createFileTreeDragMentionController(
     hostFolder ? { mentionPath: (path: string) => joinHostPath(cwd, path) } : {},
@@ -367,9 +377,17 @@ export default function FileBrowserPanel({
       const open = row.kind === "directory" && row.isExpanded;
       // Pierre calls this for the rows it renders, which is the only sign of what is on screen.
       revalidateDirectory(open ? path : path.slice(0, Math.max(0, path.lastIndexOf("/"))));
-      return open && loadingDirectoriesRef.current.has(path)
-        ? { icon: "t3-tree-icon-loading", title: gt`Loading…` }
-        : null;
+      if (open && loadingDirectoriesRef.current.has(path)) {
+        return { icon: "t3-tree-icon-loading", title: gt`Loading…` };
+      }
+      const note = rowNoteRef.current?.(path, open) ?? null;
+      return note === null
+        ? null
+        : {
+            text: note.text,
+            title: note.title,
+            parts: [{ text: note.text, ...(note.color ? { color: note.color } : {}) }],
+          };
     },
     search: false,
     // Pierre reports a trimmed, lowercased query; only its close (Escape in the tree) changes the field.
@@ -378,12 +396,15 @@ export default function FileBrowserPanel({
     },
     unsafeCSS: PIERRE_TREE_UNSAFE_CSS,
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- makes the Pierre tree model re-render row decorations when loading directories change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- makes the Pierre tree model re-render row decorations when loading directories or row notes change
   useEffect(() => {
-    if (loadingDirectoriesRef.current === loadingDirectories) return;
+    if (loadingDirectoriesRef.current === loadingDirectories && rowNoteRef.current === rowNote) {
+      return;
+    }
     loadingDirectoriesRef.current = loadingDirectories;
+    rowNoteRef.current = rowNote;
     model.setComposition(model.getComposition());
-  }, [loadingDirectories, model]);
+  }, [loadingDirectories, rowNote, model]);
   const search = useFileTreeSearch(model);
   // Pierre restores the unfiltered tree when a search has no matches.
   const hasNoSearchMatches = search.value.trim().length > 0 && search.matchingPaths.length === 0;

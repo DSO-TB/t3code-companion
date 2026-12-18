@@ -18,6 +18,7 @@ import {
   type AgentGraphScope,
   type AgentNode,
   type CompanionPanes,
+  agentActivity,
   agentWorkspaceRoot,
   buildAgentGraph,
   lastVisitedThread,
@@ -25,9 +26,12 @@ import {
   threadNodeKey,
   togglePane,
 } from "./agentGraph.logic";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AgentsPanel } from "./AgentsPanel";
 import { BottomDock } from "./BottomDock";
 import { CodeWorkspace, type WorkspaceMode } from "./CodeWorkspace";
+import { filePresence, NO_ACTIVITY } from "./liveActivity.logic";
+import { useLiveActivities } from "./liveActivityState";
 import {
   companionWindowSupported,
   openCompanionWindow,
@@ -35,6 +39,7 @@ import {
   writeCompanionAutoOpen,
 } from "./companionWindowStore";
 
+const NO_PRESENCE: ReturnType<typeof filePresence> = new Map();
 const PANES = ["files", "code", "agents"] as const;
 
 /**
@@ -96,6 +101,41 @@ export function CompanionView(props: {
     )
     .map((candidate) => `${candidate.id}=${candidate.runtime?.status ?? ""}`)
     .join();
+
+  // Every agent at work in the project, whichever threads the panel is set to show.
+  const working = shells
+    .filter(
+      (candidate) =>
+        candidate.projectId === projectId &&
+        candidate.archivedAt === null &&
+        agentActivity(candidate) === "working",
+    )
+    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const activities = useLiveActivities(
+    working.map((candidate) => ({
+      environmentId: candidate.environmentId,
+      threadId: candidate.id,
+    })),
+  );
+  const presence =
+    cwd === null
+      ? NO_PRESENCE
+      : filePresence(
+          working
+            .filter((candidate) => candidate.environmentId === environmentId)
+            .map((candidate) => ({
+              title: candidate.title.trim() || gt`Untitled thread`,
+              root: agentWorkspaceRoot(candidate, project?.workspaceRoot ?? null),
+              activity:
+                activities.get(
+                  scopedThreadKey({
+                    environmentId: candidate.environmentId,
+                    threadId: candidate.id,
+                  }),
+                ) ?? NO_ACTIVITY,
+            })),
+          cwd,
+        );
 
   const shownPanes = PANES.filter((pane) => panes[pane] && (pane !== "files" || panes.code));
 
@@ -215,6 +255,7 @@ export function CompanionView(props: {
               : null
           }
           checkoutActivity={checkoutActivity}
+          presence={presence}
           mode={mode}
           onModeChange={setMode}
           showTree={panes.files}
@@ -226,6 +267,7 @@ export function CompanionView(props: {
         <BottomDock fill={!panes.code}>
           <AgentsPanel
             graph={graph}
+            activities={activities}
             scope={scope}
             onScopeChange={setScope}
             selected={shown}

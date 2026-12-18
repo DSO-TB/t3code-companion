@@ -163,6 +163,26 @@ describe("FileBrowserPanel", () => {
     await expect.element(search).toHaveValue("generated-");
   });
 
+  it("labels rows with the host's note and follows it as it changes", async () => {
+    const panel = (noted: string | null) => (
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+        rowNote={(path) => (path === noted ? { text: "editing", title: "Agent" } : null)}
+      />
+    );
+    await using screen = await render(panel("README.md"));
+    await vi.waitFor(() => expect(findTreeRow("README.md")?.textContent).toContain("editing"));
+    expect(findTreeRow("src")?.textContent ?? "").not.toContain("editing");
+    await screen.rerender(panel(null));
+    await vi.waitFor(() => expect(findTreeRow("README.md")?.textContent).not.toContain("editing"));
+  });
+
   it("says when a folder has no files instead of showing a blank panel", async () => {
     using _listing = withDirectoryListing([]);
     await using screen = await render(

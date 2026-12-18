@@ -10,6 +10,7 @@ import {
 import { type ReactNode, useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { popOutThread } from "../../threadPopoutActions";
 import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { Button } from "../ui/button";
@@ -27,6 +28,33 @@ import {
   NODE_WIDTH,
   edgePath,
 } from "./agentGraph.logic";
+import type { AgentAction, LiveActivity } from "./liveActivity.logic";
+
+/** What an agent is doing, for the second line of its card. */
+function useActionLabel() {
+  const gt = useGT();
+  return ({ kind, target, running }: AgentAction): string | null => {
+    // A card has room for a file's name, not its folder.
+    const name = target === null ? null : (target.split(/[\\/]/).at(-1) ?? target);
+    switch (kind) {
+      case "edit":
+        if (name === null) return running ? gt`Editing a file` : gt`Edited a file`;
+        return running ? gt`Editing ${{ name }}` : gt`Edited ${{ name }}`;
+      case "read":
+        if (name === null) return running ? gt`Reading a file` : gt`Read a file`;
+        return running ? gt`Reading ${{ name }}` : gt`Read ${{ name }}`;
+      case "command":
+        if (target === null) return running ? gt`Running a command` : gt`Ran a command`;
+        return running ? gt`Running ${{ target }}` : gt`Ran ${{ target }}`;
+      case "search":
+        if (target === null) return running ? gt`Searching` : gt`Searched`;
+        return running ? gt`Searching ${{ target }}` : gt`Searched ${{ target }}`;
+      case "tool":
+        if (target === null) return null;
+        return running ? gt`Using ${{ target }}` : gt`Used ${{ target }}`;
+    }
+  };
+}
 
 /** Activities worth counting, most pressing first. */
 const COUNTED: ReadonlyArray<AgentActivity> = ["needs-you", "working", "waiting", "failed"];
@@ -155,6 +183,8 @@ function NodeKindIcon(props: { readonly node: AgentNode }) {
  */
 export function AgentsPanel(props: {
   readonly graph: AgentGraph;
+  /** What each working agent is doing, by scoped thread key. */
+  readonly activities: ReadonlyMap<string, LiveActivity>;
   readonly scope: AgentGraphScope;
   readonly onScopeChange: (scope: AgentGraphScope) => void;
   readonly selected: AgentNode | null;
@@ -260,6 +290,7 @@ export function AgentsPanel(props: {
             <Lane
               key={lane.key}
               lane={lane}
+              activities={props.activities}
               selectedKey={selected?.key ?? null}
               onSelect={props.onSelect}
               onOpenThread={props.onOpenThread}
@@ -273,6 +304,7 @@ export function AgentsPanel(props: {
 
 function Lane(props: {
   readonly lane: AgentLane;
+  readonly activities: ReadonlyMap<string, LiveActivity>;
   readonly selectedKey: string | null;
   readonly onSelect: (key: string) => void;
   readonly onOpenThread: (node: AgentNode) => void;
@@ -317,6 +349,17 @@ function Lane(props: {
         <AgentCard
           key={node.key}
           node={node}
+          action={
+            (node.activity === "working" &&
+              node.shell !== null &&
+              props.activities.get(
+                scopedThreadKey({
+                  environmentId: node.shell.environmentId,
+                  threadId: node.shell.id,
+                }),
+              )?.action) ||
+            null
+          }
           summary={node === lane.root && !single ? laneSummary(lane) : null}
           selected={node.key === props.selectedKey}
           onSelect={() => props.onSelect(node.key)}
@@ -357,6 +400,8 @@ function Lane(props: {
 
 function AgentCard(props: {
   readonly node: AgentNode;
+  /** Its latest tool call while it works, shown in place of everything else. */
+  readonly action: AgentAction | null;
   /** Shown in place of the model for a thread that started others. */
   readonly summary: string | null;
   readonly selected: boolean;
@@ -368,8 +413,11 @@ function AgentCard(props: {
   const activityLabel = useActivityLabel();
   const nodeTitle = useNodeTitle();
   const relationLabel = useRelationLabel();
+  const actionLabel = useActionLabel();
   const { node } = props;
+  const doing = props.action === null ? null : actionLabel(props.action);
   const detail =
+    doing ??
     props.summary ??
     [relationLabel(node.edgeKind), node.subtitle].filter((part) => part !== null).join(" · ");
   return (
@@ -405,7 +453,9 @@ function AgentCard(props: {
           )}
         </span>
         <span className="flex w-full min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
-          <span className="min-w-0 flex-1 truncate">{detail}</span>
+          <span className={cn("min-w-0 flex-1 truncate", doing !== null && "text-foreground")}>
+            {detail}
+          </span>
           {node.runningSubagents > 0 && props.summary === null ? (
             <span className="shrink-0 rounded-full bg-primary/10 px-1.5 text-primary tabular-nums">
               {gt`${{ count: node.runningSubagents }} sub`}

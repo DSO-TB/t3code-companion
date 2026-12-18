@@ -44,10 +44,22 @@ const graph = buildAgentGraph({
   now: 0,
 });
 
+const activities = new Map([
+  [
+    "env-1:cart",
+    {
+      action: { kind: "edit", target: "/repo/src/cart/total.ts", running: true },
+      current: null,
+      edited: [],
+    } as const,
+  ],
+]);
+
 function panel(onSelect: (key: string) => void = () => {}) {
   return (
     <AgentsPanel
       graph={graph}
+      activities={activities}
       scope="all"
       onScopeChange={() => {}}
       selected={null}
@@ -67,6 +79,11 @@ describe("the agents panel", () => {
     await expect.element(block.getByText("Build the cart page")).toBeVisible();
     await expect.element(block.getByText("2 agents · 1 working")).toBeVisible();
     expect(block.getByText("Update the docs").query()).toBeNull();
+  });
+
+  it("says what a working agent is doing", async () => {
+    await using screen = await render(panel());
+    await expect.element(screen.getByText("Editing total.ts")).toBeVisible();
   });
 
   it("selects the agent that was clicked", async () => {
