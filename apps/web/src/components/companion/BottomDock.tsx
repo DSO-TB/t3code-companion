@@ -35,9 +35,10 @@ function writeHeight(height: number | null): void {
 
 /**
  * The strip along the bottom. It is as tall as what it holds, up to two fifths of the window, until
- * the user drags its top edge; a double-click on the edge goes back to that.
+ * the user drags its top edge; a double-click on the edge goes back to that. With nothing above it,
+ * it fills the window.
  */
-export function BottomDock(props: { readonly children: ReactNode }) {
+export function BottomDock(props: { readonly fill: boolean; readonly children: ReactNode }) {
   const gt = useGT();
   const [height, setHeight] = useState(readHeight);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -84,31 +85,34 @@ export function BottomDock(props: { readonly children: ReactNode }) {
     <div
       ref={hostRef}
       className={cn(
-        "relative flex shrink-0 flex-col border-t",
-        height === null ? "max-h-2/5" : "max-h-4/5",
+        "relative flex flex-col",
+        props.fill ? "min-h-0 flex-1" : "shrink-0 border-t",
+        !props.fill && (height === null ? "max-h-2/5" : "max-h-4/5"),
       )}
-      style={{ minHeight: MIN_HEIGHT, height: height ?? undefined }}
+      style={props.fill ? undefined : { minHeight: MIN_HEIGHT, height: height ?? undefined }}
     >
-      <div
-        role="separator"
-        aria-label={gt`Resize the agents panel`}
-        aria-orientation="horizontal"
-        aria-valuenow={height ?? undefined}
-        tabIndex={0}
-        className="group absolute inset-x-0 -top-1 z-20 h-2 cursor-row-resize touch-none select-none focus-visible:outline-hidden"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onDragEnd}
-        onPointerCancel={onDragEnd}
-        onLostPointerCapture={onDragEnd}
-        onDoubleClick={() => commit(null)}
-        onKeyDown={onKeyDown}
-      >
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-transparent transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary/60 group-active:bg-primary/60"
-        />
-      </div>
+      {props.fill ? null : (
+        <div
+          role="separator"
+          aria-label={gt`Resize the agents panel`}
+          aria-orientation="horizontal"
+          aria-valuenow={height ?? undefined}
+          tabIndex={0}
+          className="group absolute inset-x-0 -top-1 z-20 h-2 cursor-row-resize touch-none select-none focus-visible:outline-hidden"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onDragEnd}
+          onPointerCancel={onDragEnd}
+          onLostPointerCapture={onDragEnd}
+          onDoubleClick={() => commit(null)}
+          onKeyDown={onKeyDown}
+        >
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-transparent transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary/60 group-active:bg-primary/60"
+          />
+        </div>
+      )}
       {props.children}
     </div>
   );

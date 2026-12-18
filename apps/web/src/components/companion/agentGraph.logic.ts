@@ -401,6 +401,23 @@ export function edgePath(from: Pick<AgentNode, "x" | "y">, to: Pick<AgentNode, "
   return `M ${x1} ${y1} H ${trunk - r} Q ${trunk} ${y1} ${trunk} ${y1 + r} V ${y2 - r} Q ${trunk} ${y2} ${trunk + r} ${y2} H ${x2}`;
 }
 
+export interface CompanionPanes {
+  /** The file tree; shown only beside the code. */
+  readonly files: boolean;
+  readonly code: boolean;
+  readonly agents: boolean;
+}
+
+/**
+ * Shows or hides one panel. Code and agents share the window, so hiding one gives the other all of
+ * it, and hiding the last one brings the other back instead of leaving the window blank.
+ */
+export function togglePane(panes: CompanionPanes, pane: keyof CompanionPanes): CompanionPanes {
+  const next = { ...panes, [pane]: !panes[pane] };
+  if (next.code || next.agents) return next;
+  return pane === "code" ? { ...next, agents: true } : { ...next, code: true };
+}
+
 /** The working directory an agent's files live in: its worktree, else its project's root. */
 export function agentWorkspaceRoot(
   shell: Pick<EnvironmentThreadShell, "worktreePath"> | null,

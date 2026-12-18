@@ -10,6 +10,7 @@ import {
   buildAgentGraph,
   lastVisitedThread,
   resolveCompanionProject,
+  togglePane,
 } from "./agentGraph.logic";
 
 const NOW = Date.parse("2026-12-17T12:00:00.000Z");
@@ -233,6 +234,21 @@ describe("lanes", () => {
       expect(node.x + NODE_WIDTH).toBeLessThanOrEqual(lane.width);
       expect(node.y + NODE_HEIGHT).toBeLessThanOrEqual(lane.height);
     }
+  });
+});
+
+describe("the companion's panels", () => {
+  const all = { files: true, code: true, agents: true };
+
+  it("shows only agents once the code is hidden, and brings the file tree back with it", () => {
+    const agentsOnly = togglePane(all, "code");
+    expect(agentsOnly).toEqual({ files: true, code: false, agents: true });
+    expect(togglePane(agentsOnly, "code")).toEqual(all);
+  });
+
+  it("never hides both the code and the agents", () => {
+    expect(togglePane({ ...all, code: false }, "agents")).toEqual({ ...all, agents: false });
+    expect(togglePane({ ...all, agents: false }, "code")).toEqual({ ...all, code: false });
   });
 });
 

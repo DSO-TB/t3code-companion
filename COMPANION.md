@@ -22,8 +22,9 @@ Clicking an agent shows the checkout it works in; double-clicking opens its thre
 picked, the code is that of the thread opened last.
 
 Status comes from the server's thread shells: needs you, working, waiting, failed, idle. Settled
-and archived threads are dimmed. **Active / Today / All** picks which threads show. **Files** and
-**Agents** in the header hide those panels. Both can be resized by dragging their edge;
+and archived threads are dimmed. **Active / Today / All** picks which threads show. **Files**,
+**Code** and **Agents** in the header show and hide each panel: turn Code off to see only agents.
+Files and Agents can be resized by dragging their edge;
 double-clicking the agents panel's edge sizes it to fit again.
 
 ### Opening it

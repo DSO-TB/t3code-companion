@@ -17,11 +17,13 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
   type AgentGraphScope,
   type AgentNode,
+  type CompanionPanes,
   agentWorkspaceRoot,
   buildAgentGraph,
   lastVisitedThread,
   resolveCompanionProject,
   threadNodeKey,
+  togglePane,
 } from "./agentGraph.logic";
 import { AgentsPanel } from "./AgentsPanel";
 import { BottomDock } from "./BottomDock";
@@ -33,7 +35,7 @@ import {
   writeCompanionAutoOpen,
 } from "./companionWindowStore";
 
-type CompanionPane = "files" | "agents";
+const PANES = ["files", "code", "agents"] as const;
 
 /**
  * The companion, laid out as an editor: a project's files on the left, the open file in the middle,
@@ -55,7 +57,7 @@ export function CompanionView(props: {
     null,
   );
   const [scope, setScope] = useState<AgentGraphScope>("recent");
-  const [panes, setPanes] = useState<ReadonlyArray<CompanionPane>>(["files", "agents"]);
+  const [panes, setPanes] = useState<CompanionPanes>({ files: true, code: true, agents: true });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // The open file of each checkout, so going back to an agent goes back to its file.
   const [openPaths, setOpenPaths] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -93,6 +95,8 @@ export function CompanionView(props: {
     )
     .map((candidate) => `${candidate.id}=${candidate.runtime?.status ?? ""}`)
     .join();
+
+  const shownPanes = PANES.filter((pane) => panes[pane] && (pane !== "files" || panes.code));
 
   const openThread = (node: AgentNode) => {
     if (node.shell === null) return;
@@ -141,12 +145,16 @@ export function CompanionView(props: {
           <ToggleGroup
             multiple
             aria-label={gt`Panels to show`}
-            value={panes}
-            onValueChange={(next) =>
-              setPanes(next.filter((value) => value === "files" || value === "agents"))
-            }
+            value={shownPanes}
+            onValueChange={(next) => {
+              const toggled = PANES.find(
+                (pane) => next.includes(pane) !== shownPanes.includes(pane),
+              );
+              if (toggled !== undefined) setPanes(togglePane(panes, toggled));
+            }}
           >
-            <Toggle value="files">{gt`Files`}</Toggle>
+            <Toggle value="files" disabled={!panes.code}>{gt`Files`}</Toggle>
+            <Toggle value="code">{gt`Code`}</Toggle>
             <Toggle value="agents">{gt`Agents`}</Toggle>
           </ToggleGroup>
           {props.surface === "page" && companionWindowSupported ? (
@@ -181,7 +189,18 @@ export function CompanionView(props: {
         </div>
       </WorkspacePageHeader>
 
-      {project !== null && environmentId !== null && cwd !== null ? (
+      {project === null || environmentId === null || cwd === null ? (
+        <Empty className="flex-1">
+          <EmptyHeader>
+            <EmptyTitle>
+              <T>No project open</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              <T>Pick a project above to see its files and agents.</T>
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : panes.code ? (
         <CodeWorkspace
           key={checkoutKey}
           environmentId={environmentId}
@@ -195,24 +214,13 @@ export function CompanionView(props: {
               : null
           }
           checkoutActivity={checkoutActivity}
-          showTree={panes.includes("files")}
+          showTree={panes.files}
           openPath={openPaths.get(checkoutKey) ?? null}
           onOpenPath={(path) => setOpenPaths((current) => new Map(current).set(checkoutKey, path))}
         />
-      ) : (
-        <Empty className="flex-1">
-          <EmptyHeader>
-            <EmptyTitle>
-              <T>No project open</T>
-            </EmptyTitle>
-            <EmptyDescription>
-              <T>Pick a project above to see its files and agents.</T>
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      )}
-      {panes.includes("agents") && project !== null ? (
-        <BottomDock>
+      ) : null}
+      {panes.agents && project !== null ? (
+        <BottomDock fill={!panes.code}>
           <AgentsPanel
             graph={graph}
             scope={scope}
