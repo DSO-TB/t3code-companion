@@ -7,12 +7,18 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
+import {
+  createPopoutContainer,
+  makeNodesWithThisDocument,
+  mirrorDocumentStyles,
+} from "~/threadPopoutStore";
 
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
@@ -436,6 +442,93 @@ describe("source file focus", () => {
     await expect
       .element(screen.getByRole("textbox", { name: "Comment on lines L1" }))
       .toBeInTheDocument();
+  });
+});
+
+describe("a source file drawn into another window", () => {
+  // A frame stands in for the window: it too has its own document, selection and events.
+  async function openInFrame() {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "position:fixed;inset:0;width:600px;height:400px;border:0";
+    document.body.append(frame);
+    const child = frame.contentDocument!;
+    makeNodesWithThisDocument(child);
+    const stopMirroringStyles = mirrorDocumentStyles(child);
+    const root = createPopoutContainer(child);
+    root.style.cssText = "display:flex;flex-direction:column;height:400px";
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const contents = "const first = 1;\nconst second = 2;\nconst third = 3;\n";
+    state.file = {
+      relativePath: "server.ts",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    const screen = await render(createPortal(filePreview("server.ts"), root));
+    const find = (selector: string) =>
+      child.querySelector("diffs-container")?.shadowRoot?.querySelector<HTMLElement>(selector) ??
+      null;
+    await vi.waitFor(() => expect(find("[data-content][contenteditable]")).not.toBeNull());
+    const outer = window.frameElement?.getBoundingClientRect();
+    const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
+      cdp().send("Input.dispatchMouseEvent", {
+        type,
+        x: x + (outer?.left ?? 0),
+        y: y + (outer?.top ?? 0),
+        button: "left",
+        buttons: type === "mouseReleased" ? 0 : 1,
+        clickCount: 1,
+      });
+    return {
+      child,
+      screen,
+      find,
+      mouse,
+      async [Symbol.asyncDispose]() {
+        await screen[Symbol.asyncDispose]();
+        stopMirroringStyles();
+        frame.remove();
+        style.remove();
+      },
+    };
+  }
+
+  it("takes typing where the user clicked, and saves it", async () => {
+    using _settings = setup();
+    await using opened = await openInFrame();
+    const line = opened.find('[data-line="2"]')!.getBoundingClientRect();
+
+    await opened.mouse("mousePressed", line.left + 1, line.top + line.height / 2);
+    await opened.mouse("mouseReleased", line.left + 1, line.top + line.height / 2);
+    await cdp().send("Input.insertText", { text: "export " });
+
+    await vi.waitFor(() =>
+      expect(state.optimistic?.contents).toBe(
+        "const first = 1;\nexport const second = 2;\nconst third = 3;\n",
+      ),
+    );
+    await vi.waitFor(() => expect(state.writeFile).toHaveBeenCalled());
+  });
+
+  it("opens a comment on the lines dragged over in the gutter", async () => {
+    using _settings = setup();
+    await using opened = await openInFrame();
+    const middle = (number: number) => {
+      const box = opened.find(`[data-column-number="${number}"]`)!.getBoundingClientRect();
+      return [box.left + box.width / 2, box.top + box.height / 2] as const;
+    };
+
+    await opened.mouse("mousePressed", ...middle(1));
+    await opened.mouse("mouseMoved", ...middle(2));
+    await opened.mouse("mouseMoved", ...middle(3));
+    await opened.mouse("mouseReleased", ...middle(3));
+
+    await vi.waitFor(() =>
+      expect(opened.child.querySelector('[aria-label="Comment on lines L1 to L3"]')).not.toBeNull(),
+    );
   });
 });
 

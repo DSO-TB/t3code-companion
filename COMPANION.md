@@ -57,6 +57,9 @@ Code: `apps/web/src/components/companion/`. Layout and project-following are pur
 tested in `agentGraph.logic.test.ts`. The window reuses T3's thread pop-out machinery
 (`threadPopoutStore.ts`), so it shares the main window's connection rather than opening another.
 
+Typing in that window needs the fork's change to `patches/@pierre__diffs@1.7.0-beta.4.patch`: the editor
+otherwise listens for clicks and selections only in the main window. Keep it when merging upstream.
+
 ## Run it in the desktop app
 
 ```sh
