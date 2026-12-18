@@ -264,7 +264,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/settings" });
   };
 
-  const handleAgentMapClick = () => {
+  const handleCompanionClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/companion" });
   };
@@ -315,8 +315,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           ) : null}
           <SidebarUtilityItem
             icon={<NetworkIcon />}
-            label={gt`Agent map`}
-            onClick={handleAgentMapClick}
+            label={gt`Companion`}
+            onClick={handleCompanionClick}
           />
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem

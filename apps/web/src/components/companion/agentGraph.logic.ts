@@ -2,7 +2,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 
 /**
  * The Agent Map: every thread of a project as a node, joined to the thread that started it.
- * Pure functions only, so the layout can be tested without React or a connection.
+ * Each top-level thread and everything it started share one lane, so it is plain which agent
+ * belongs to which thread. Pure functions only, so the layout can be tested without React.
  */
 
 export type AgentActivity =
@@ -29,6 +30,10 @@ export interface AgentNode {
   readonly subtitle: string | null;
   readonly runningSubagents: number;
   readonly updatedAt: string;
+  /** How this node joined its parent; null for a lane's top-level node. */
+  readonly edgeKind: AgentEdgeKind | null;
+  /** The key of the top-level node whose lane this node is drawn in. */
+  readonly laneKey: string;
   readonly depth: number;
   readonly x: number;
   readonly y: number;
@@ -43,9 +48,30 @@ export interface AgentEdge {
   readonly live: boolean;
 }
 
+/** A top-level thread and everything it started, nested as the outline shows them. */
+export interface AgentTree {
+  readonly node: AgentNode;
+  readonly children: ReadonlyArray<AgentTree>;
+}
+
+/** The band a top-level thread's tree is drawn in. */
+export interface AgentLane {
+  readonly key: string;
+  readonly root: AgentNode;
+  /** Its lane's place in the map, counted from 1. */
+  readonly index: number;
+  readonly y: number;
+  readonly height: number;
+  /** Threads in the lane, the top-level one included. */
+  readonly agentCount: number;
+  readonly counts: Readonly<Record<AgentActivity, number>>;
+}
+
 export interface AgentGraph {
   readonly nodes: ReadonlyArray<AgentNode>;
   readonly edges: ReadonlyArray<AgentEdge>;
+  readonly lanes: ReadonlyArray<AgentLane>;
+  readonly trees: ReadonlyArray<AgentTree>;
   readonly width: number;
   readonly height: number;
   readonly counts: Readonly<Record<AgentActivity, number>>;
@@ -55,10 +81,12 @@ export type AgentGraphScope = "active" | "recent" | "all";
 
 export const NODE_WIDTH = 232;
 export const NODE_HEIGHT = 68;
+export const LANE_HEADER_HEIGHT = 34;
 const COLUMN_GAP = 72;
 const ROW_GAP = 14;
-const TREE_GAP = 28;
-const PADDING = 32;
+const LANE_PADDING = 14;
+const LANE_GAP = 12;
+const PADDING = 24;
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const WORKING_STATUSES = new Set(["preparing", "starting", "running"]);
@@ -66,6 +94,10 @@ const WAITING_STATUSES = new Set(["queued", "waiting"]);
 
 export function threadNodeKey(shell: Pick<EnvironmentThreadShell, "environmentId" | "id">) {
   return `t:${shell.environmentId}:${shell.id}`;
+}
+
+export function emptyActivityCounts(): Record<AgentActivity, number> {
+  return { "needs-you": 0, working: 0, waiting: 0, failed: 0, idle: 0 };
 }
 
 export function agentActivity(
@@ -171,6 +203,25 @@ function compareDrafts(a: Draft, b: Draft): number {
   return b.subtreeUpdatedAt.localeCompare(a.subtreeUpdatedAt);
 }
 
+function placeholderDraft(key: string, kind: "workflow" | "remote", title: string, at: string) {
+  return {
+    key,
+    kind,
+    title,
+    activity: "idle",
+    dormant: false,
+    shell: null,
+    subtitle: null,
+    runningSubagents: 0,
+    updatedAt: at,
+    parentKey: null,
+    edgeKind: "child",
+    children: [],
+    subtreeRank: ACTIVITY_RANK.idle,
+    subtreeUpdatedAt: at,
+  } satisfies Draft;
+}
+
 export function buildAgentGraph(input: {
   readonly shells: ReadonlyArray<EnvironmentThreadShell>;
   /** Threads outside the project are kept only when a project thread descends from them. */
@@ -215,46 +266,22 @@ export function buildAgentGraph(input: {
     const parentKey = draft.parentKey;
     if (parentKey === null || drafts.has(parentKey)) continue;
     const parentShell = all.get(parentKey);
-    let parent: Draft;
-    if (parentShell !== undefined) {
-      parent = makeThreadDraft(parentShell);
-    } else if (parentKey.startsWith("w:")) {
-      const origin = draft.shell?.workflowRun;
-      parent = {
-        key: parentKey,
-        kind: "workflow",
-        title: origin?.workflow ?? "",
-        activity: "idle",
-        dormant: false,
-        shell: null,
-        subtitle: null,
-        runningSubagents: 0,
-        updatedAt: draft.updatedAt,
-        parentKey: null,
-        edgeKind: "child",
-        children: [],
-        subtreeRank: ACTIVITY_RANK.idle,
-        subtreeUpdatedAt: draft.updatedAt,
-      };
-    } else {
-      const from = draft.shell?.delegatedFrom;
-      parent = {
-        key: parentKey,
-        kind: "remote",
-        title: from?.title.trim() ?? "",
-        activity: "idle",
-        dormant: false,
-        shell: null,
-        subtitle: null,
-        runningSubagents: 0,
-        updatedAt: draft.updatedAt,
-        parentKey: null,
-        edgeKind: "child",
-        children: [],
-        subtreeRank: ACTIVITY_RANK.idle,
-        subtreeUpdatedAt: draft.updatedAt,
-      };
-    }
+    const parent =
+      parentShell !== undefined
+        ? makeThreadDraft(parentShell)
+        : parentKey.startsWith("w:")
+          ? placeholderDraft(
+              parentKey,
+              "workflow",
+              draft.shell?.workflowRun?.workflow ?? "",
+              draft.updatedAt,
+            )
+          : placeholderDraft(
+              parentKey,
+              "remote",
+              draft.shell?.delegatedFrom?.title.trim() ?? "",
+              draft.updatedAt,
+            );
     drafts.set(parentKey, parent);
     pending.push(parent);
   }
@@ -301,31 +328,39 @@ export function buildAgentGraph(input: {
     return Number.isFinite(updated) && input.now - updated <= RECENT_WINDOW_MS;
   });
 
-  // Tidy tree, left to right: depth sets the column, leaves take the next free row.
+  // Tidy tree in each lane, left to right: depth sets the column, leaves take the next free row.
   const nodes: AgentNode[] = [];
   const edges: AgentEdge[] = [];
-  const counts: Record<AgentActivity, number> = {
-    "needs-you": 0,
-    working: 0,
-    waiting: 0,
-    failed: 0,
-    idle: 0,
-  };
+  const lanes: AgentLane[] = [];
+  const trees: AgentTree[] = [];
+  const counts = emptyActivityCounts();
   let cursorY = PADDING;
   let maxDepth = 0;
 
-  const place = (draft: Draft, depth: number): number => {
+  const place = (
+    draft: Draft,
+    depth: number,
+    laneKey: string,
+    laneCounts: Record<AgentActivity, number>,
+    edgeKind: AgentEdgeKind | null,
+  ): AgentTree => {
     maxDepth = Math.max(maxDepth, depth);
     let y: number;
+    const children: AgentTree[] = [];
     if (draft.children.length === 0) {
       y = cursorY;
       cursorY += NODE_HEIGHT + ROW_GAP;
     } else {
-      const childYs = draft.children.map((child) => place(child, depth + 1));
-      y = (childYs[0]! + childYs[childYs.length - 1]!) / 2;
+      for (const child of draft.children) {
+        children.push(place(child, depth + 1, laneKey, laneCounts, child.edgeKind));
+      }
+      y = (children[0]!.node.y + children[children.length - 1]!.node.y) / 2;
     }
-    if (draft.kind === "thread") counts[draft.activity] += 1;
-    nodes.push({
+    if (draft.kind === "thread") {
+      counts[draft.activity] += 1;
+      laneCounts[draft.activity] += 1;
+    }
+    const node: AgentNode = {
       key: draft.key,
       kind: draft.kind,
       title: draft.title,
@@ -335,10 +370,13 @@ export function buildAgentGraph(input: {
       subtitle: draft.subtitle,
       runningSubagents: draft.runningSubagents,
       updatedAt: draft.updatedAt,
+      edgeKind,
+      laneKey,
       depth,
-      x: PADDING + depth * (NODE_WIDTH + COLUMN_GAP),
+      x: PADDING + LANE_PADDING + depth * (NODE_WIDTH + COLUMN_GAP),
       y,
-    });
+    };
+    nodes.push(node);
     for (const child of draft.children) {
       edges.push({
         key: `${draft.key}->${child.key}`,
@@ -348,19 +386,35 @@ export function buildAgentGraph(input: {
         live: child.activity === "working",
       });
     }
-    return y;
+    return { node, children };
   };
 
   for (const root of shownRoots) {
-    place(root, 0);
-    cursorY += TREE_GAP - ROW_GAP;
+    const laneTop = cursorY;
+    const laneCounts = emptyActivityCounts();
+    cursorY += LANE_HEADER_HEIGHT;
+    const tree = place(root, 0, root.key, laneCounts, null);
+    const laneBottom = cursorY - ROW_GAP + LANE_PADDING;
+    trees.push(tree);
+    lanes.push({
+      key: root.key,
+      root: tree.node,
+      index: lanes.length + 1,
+      y: laneTop,
+      height: laneBottom - laneTop,
+      agentCount: Object.values(laneCounts).reduce((sum, count) => sum + count, 0),
+      counts: laneCounts,
+    });
+    cursorY = laneBottom + LANE_GAP;
   }
 
   return {
     nodes,
     edges,
-    width: PADDING * 2 + (maxDepth + 1) * NODE_WIDTH + maxDepth * COLUMN_GAP,
-    height: shownRoots.length === 0 ? 0 : cursorY - TREE_GAP + ROW_GAP + PADDING,
+    lanes,
+    trees,
+    width: PADDING * 2 + LANE_PADDING * 2 + (maxDepth + 1) * NODE_WIDTH + maxDepth * COLUMN_GAP,
+    height: lanes.length === 0 ? 0 : cursorY - LANE_GAP + PADDING,
     counts,
   };
 }
@@ -376,6 +430,11 @@ function createsCycle(draft: Draft, parent: Draft, drafts: ReadonlyMap<string, D
   return false;
 }
 
+/** Lane bounds as drawn: inset from the canvas edges. */
+export function laneRect(graph: Pick<AgentGraph, "width">, lane: Pick<AgentLane, "y" | "height">) {
+  return { x: PADDING, y: lane.y, width: graph.width - PADDING * 2, height: lane.height };
+}
+
 /** A cubic path from the right edge of one node to the left edge of another. */
 export function edgePath(from: Pick<AgentNode, "x" | "y">, to: Pick<AgentNode, "x" | "y">) {
   const x1 = from.x + NODE_WIDTH;
@@ -384,4 +443,52 @@ export function edgePath(from: Pick<AgentNode, "x" | "y">, to: Pick<AgentNode, "
   const y2 = to.y + NODE_HEIGHT / 2;
   const bend = Math.max(24, (x2 - x1) / 2);
   return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
+}
+
+/** The working directory an agent's files live in: its worktree, else its project's root. */
+export function agentWorkspaceRoot(
+  shell: Pick<EnvironmentThreadShell, "worktreePath"> | null,
+  projectWorkspaceRoot: string | null,
+): string | null {
+  return shell?.worktreePath ?? projectWorkspaceRoot;
+}
+
+/**
+ * The project the companion shows: the user's pick while the main window stays on the project it
+ * showed when they picked; otherwise the main window's project; then the project they visited last.
+ */
+export function resolveCompanionProject(input: {
+  readonly pick: { readonly projectId: string; readonly mainProjectId: string | null } | null;
+  readonly mainProjectId: string | null;
+  readonly lastVisitedProjectId: string | null;
+  readonly availableProjectIds: ReadonlyArray<string>;
+}): string | null {
+  const available = new Set(input.availableProjectIds);
+  const pick = input.pick;
+  if (
+    pick !== null &&
+    pick.mainProjectId === input.mainProjectId &&
+    available.has(pick.projectId)
+  ) {
+    return pick.projectId;
+  }
+  for (const candidate of [input.mainProjectId, input.lastVisitedProjectId, pick?.projectId]) {
+    if (candidate != null && available.has(candidate)) return candidate;
+  }
+  return input.availableProjectIds[0] ?? null;
+}
+
+/** The project whose thread the user visited last, by the server's visited watermark. */
+export function lastVisitedProjectId(
+  shells: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "projectId" | "archivedAt" | "updatedAt" | "lastVisitedAt">
+  >,
+): string | null {
+  let best: { readonly projectId: string; readonly at: string } | null = null;
+  for (const shell of shells) {
+    if (shell.archivedAt !== null) continue;
+    const at = shell.lastVisitedAt ?? shell.updatedAt;
+    if (best === null || at > best.at) best = { projectId: shell.projectId, at };
+  }
+  return best?.projectId ?? null;
 }

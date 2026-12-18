@@ -1,7 +1,13 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { describe, expect, it } from "vite-plus/test";
 
-import { agentActivity, buildAgentGraph } from "./agentGraph.logic";
+import {
+  agentActivity,
+  agentWorkspaceRoot,
+  buildAgentGraph,
+  lastVisitedProjectId,
+  resolveCompanionProject,
+} from "./agentGraph.logic";
 
 const NOW = Date.parse("2026-12-17T12:00:00.000Z");
 
@@ -164,5 +170,133 @@ describe("the agent map", () => {
       now: NOW,
     });
     expect(graph.nodes).toHaveLength(2);
+  });
+});
+
+describe("lanes", () => {
+  it("gives each top-level thread its own lane, holding everything it started", () => {
+    const graph = buildAgentGraph({
+      shells: [
+        shell("alpha"),
+        child("alpha-sub", "alpha", "subagent", running),
+        child("alpha-sub-sub", "alpha-sub", "subagent"),
+        shell("beta", { updatedAt: "2026-12-17T10:00:00.000Z" }),
+      ],
+      projectId: "project-1",
+      scope: "all",
+      now: NOW,
+    });
+    expect(graph.lanes.map((lane) => [lane.root.title, lane.index, lane.agentCount])).toEqual([
+      ["alpha", 1, 3],
+      ["beta", 2, 1],
+    ]);
+    expect(graph.lanes[0]!.counts.working).toBe(1);
+    // Lanes stack without overlapping, and every node sits inside its own lane.
+    const [first, second] = graph.lanes;
+    expect(first!.y + first!.height).toBeLessThan(second!.y);
+    for (const node of graph.nodes) {
+      const lane = graph.lanes.find((candidate) => candidate.key === node.laneKey)!;
+      expect(node.y).toBeGreaterThan(lane.y);
+      expect(node.y).toBeLessThan(lane.y + lane.height);
+    }
+  });
+
+  it("nests the outline the same way, recording how each agent joined", () => {
+    const graph = buildAgentGraph({
+      shells: [
+        shell("alpha"),
+        child("alpha-sub", "alpha", "subagent"),
+        child("alpha-fork", "alpha", "fork"),
+      ],
+      projectId: "project-1",
+      scope: "all",
+      now: NOW,
+    });
+    expect(graph.trees).toHaveLength(1);
+    const [tree] = graph.trees;
+    expect(tree!.node.edgeKind).toBeNull();
+    expect(tree!.children.map((entry) => entry.node.edgeKind).toSorted()).toEqual([
+      "fork",
+      "subagent",
+    ]);
+  });
+});
+
+describe("the companion's project", () => {
+  const available = ["p1", "p2", "p3"];
+
+  it("follows the main window", () => {
+    expect(
+      resolveCompanionProject({
+        pick: null,
+        mainProjectId: "p2",
+        lastVisitedProjectId: "p1",
+        availableProjectIds: available,
+      }),
+    ).toBe("p2");
+  });
+
+  it("keeps the user's pick until the main window moves to another project", () => {
+    const pick = { projectId: "p3", mainProjectId: "p2" };
+    expect(
+      resolveCompanionProject({
+        pick,
+        mainProjectId: "p2",
+        lastVisitedProjectId: null,
+        availableProjectIds: available,
+      }),
+    ).toBe("p3");
+    expect(
+      resolveCompanionProject({
+        pick,
+        mainProjectId: "p1",
+        lastVisitedProjectId: null,
+        availableProjectIds: available,
+      }),
+    ).toBe("p1");
+  });
+
+  it("falls back to the project visited last, then to the first project", () => {
+    expect(
+      resolveCompanionProject({
+        pick: null,
+        mainProjectId: null,
+        lastVisitedProjectId: "p3",
+        availableProjectIds: available,
+      }),
+    ).toBe("p3");
+    expect(
+      resolveCompanionProject({
+        pick: null,
+        mainProjectId: "gone",
+        lastVisitedProjectId: null,
+        availableProjectIds: available,
+      }),
+    ).toBe("p1");
+  });
+
+  it("reads the last visited project from the visited watermark", () => {
+    expect(
+      lastVisitedProjectId([
+        {
+          projectId: "p1",
+          archivedAt: null,
+          updatedAt: "2026-12-17T11:00:00Z",
+          lastVisitedAt: "2026-12-17T08:00:00Z",
+        },
+        {
+          projectId: "p2",
+          archivedAt: null,
+          updatedAt: "2026-12-17T07:00:00Z",
+          lastVisitedAt: "2026-12-17T09:00:00Z",
+        },
+      ] as unknown as Parameters<typeof lastVisitedProjectId>[0]),
+    ).toBe("p2");
+  });
+
+  it("opens an agent's files in its worktree when it has one", () => {
+    expect(agentWorkspaceRoot({ worktreePath: "/wt/a" }, "/repo")).toBe("/wt/a");
+    expect(agentWorkspaceRoot({ worktreePath: null }, "/repo")).toBe("/repo");
+    expect(agentWorkspaceRoot(null, "/repo")).toBe("/repo");
   });
 });

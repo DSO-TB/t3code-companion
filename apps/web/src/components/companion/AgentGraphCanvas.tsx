@@ -7,10 +7,13 @@ import {
   type AgentActivity,
   type AgentEdgeKind,
   type AgentGraph,
+  type AgentLane,
   type AgentNode,
+  LANE_HEADER_HEIGHT,
   NODE_HEIGHT,
   NODE_WIDTH,
   edgePath,
+  laneRect,
 } from "./agentGraph.logic";
 
 export interface CanvasView {
@@ -119,6 +122,27 @@ export function ActivityDot(props: {
   );
 }
 
+/** "4 agents · 1 working · 1 needs you": what a lane holds, busiest first. */
+export function useLaneSummary() {
+  const gt = useGT();
+  const activityLabel = useActivityLabel();
+  return (lane: Pick<AgentLane, "agentCount" | "counts">): string => {
+    const parts = [lane.agentCount === 1 ? gt`1 agent` : gt`${{ count: lane.agentCount }} agents`];
+    for (const activity of ["needs-you", "working", "waiting", "failed"] as const) {
+      const count = lane.counts[activity];
+      if (count > 0) parts.push(`${count} ${activityLabel(activity).toLowerCase()}`);
+    }
+    return parts.join(" · ");
+  };
+}
+
+function laneActivity(lane: AgentLane): AgentActivity {
+  for (const activity of ["needs-you", "working", "waiting", "failed"] as const) {
+    if (lane.counts[activity] > 0) return activity;
+  }
+  return "idle";
+}
+
 function NodeKindIcon(props: { readonly node: AgentNode }) {
   const className = "size-3.5 shrink-0 text-muted-foreground";
   if (props.node.kind === "workflow") return <WorkflowIcon className={className} />;
@@ -138,6 +162,7 @@ export function AgentGraphCanvas(props: {
   const gt = useGT();
   const activityLabel = useActivityLabel();
   const labels = useNodeLabels();
+  const laneSummary = useLaneSummary();
   const containerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     startX: number;
@@ -148,6 +173,8 @@ export function AgentGraphCanvas(props: {
   const [panning, setPanning] = useState(false);
   const { graph, view, onViewChange } = props;
   const positions = new Map(graph.nodes.map((node) => [node.key, node]));
+  const selectedLaneKey =
+    props.selectedKey === null ? null : (positions.get(props.selectedKey)?.laneKey ?? null);
 
   // React registers wheel listeners as passive, and zoom must keep the page from scrolling.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a non-passive wheel listener on the canvas node so zoom can stop the page scrolling
@@ -215,6 +242,39 @@ export function AgentGraphCanvas(props: {
           transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
         }}
       >
+        {graph.lanes.map((lane) => {
+          const rect = laneRect(graph, lane);
+          const active = lane.key === selectedLaneKey;
+          return (
+            <div
+              key={lane.key}
+              className={cn(
+                "pointer-events-none absolute rounded-xl border",
+                active ? "border-primary/40 bg-primary/5" : "border-border/60",
+                !active && lane.index % 2 === 0 ? "bg-muted/40" : null,
+                !active && lane.index % 2 === 1 ? "bg-background/60" : null,
+              )}
+              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+            >
+              <button
+                type="button"
+                data-agent-node
+                onClick={() => props.onSelect(lane.root.key)}
+                className="pointer-events-auto flex w-full cursor-pointer items-center gap-2 rounded-t-xl px-3 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                style={{ height: LANE_HEADER_HEIGHT }}
+              >
+                <span className="shrink-0 rounded-md bg-muted px-1.5 font-mono text-muted-foreground text-xs tabular-nums">
+                  {lane.index}
+                </span>
+                <ActivityDot activity={laneActivity(lane)} />
+                <span className="min-w-0 truncate font-medium text-foreground text-xs">
+                  {labels.title(lane.root)}
+                </span>
+                <span className="shrink-0 text-muted-foreground text-xs">{laneSummary(lane)}</span>
+              </button>
+            </div>
+          );
+        })}
         <svg
           aria-hidden
           className="pointer-events-none absolute inset-0 overflow-visible"

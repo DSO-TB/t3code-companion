@@ -2035,17 +2035,9 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push({
     kind: "action",
-    value: "action:agent-map",
-    searchTerms: [
-      "agent map",
-      "agents",
-      "graph",
-      "companion",
-      "subagents",
-      "tree",
-      "relationships",
-    ],
-    title: gt`Open agent map`,
+    value: "action:companion",
+    searchTerms: ["companion", "agent map", "agents", "graph", "subagents", "code", "ide"],
+    title: gt`Open companion`,
     icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({ to: "/companion" });
