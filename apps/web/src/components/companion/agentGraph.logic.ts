@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isListedThreadLineage } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 /**
  * A project's agents, grouped by the top-level thread that started them. Each top-level thread is
@@ -57,8 +58,11 @@ export interface AgentLane {
   readonly edges: ReadonlyArray<AgentEdge>;
   readonly width: number;
   readonly height: number;
-  /** Threads in the lane, the top-level one included. */
+  /** Threads drawn in the lane, the top-level one included. */
   readonly agentCount: number;
+  /** Its subagents that are done, whether or not they are drawn. */
+  readonly finishedCount: number;
+  readonly showsFinished: boolean;
   readonly counts: Readonly<Record<AgentActivity, number>>;
 }
 
@@ -69,7 +73,7 @@ export interface AgentGroup {
   /** Null for the threads in no group. */
   readonly name: string | null;
   readonly hidden: boolean;
-  /** Its threads that are not settled, and the subagents they started. */
+  /** Its threads that are not settled, and the subagents they started that are not done. */
   readonly agentCount: number;
   /** The most pressing activity of those agents. */
   readonly activity: AgentActivity;
@@ -88,6 +92,9 @@ export const NODE_WIDTH = 256;
 export const NODE_HEIGHT = 48;
 export const COLUMN_GAP = 40;
 const ROW_GAP = 8;
+/** The button for a thread's finished subagents: under its card, where the tree leaves space. */
+export const FINISHED_BUTTON_Y = NODE_HEIGHT + 4;
+export const FINISHED_BUTTON_HEIGHT = 24;
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const WORKING_STATUSES = new Set(["preparing", "starting", "running"]);
@@ -279,6 +286,23 @@ function keepShown(roots: ReadonlyArray<Draft>, shows: (draft: Draft) => boolean
   return kept;
 }
 
+/**
+ * A subagent with nothing left to do, nor has anything it started. One that failed counts once it
+ * is settled; one that a fork came from stays, so the fork keeps its place.
+ */
+function isFinished(draft: Draft): boolean {
+  return (
+    draft.edgeKind === "subagent" &&
+    draft.parentKey !== null &&
+    draft.shell !== null &&
+    (draft.activity === "idle" || (draft.activity === "failed" && draft.dormant)) &&
+    draft.runningSubagents === 0 &&
+    // It reads as idle while it waits on work it left running.
+    !backgroundWorkHoldsCompletion(draft.shell.pendingBackgroundTasks ?? []) &&
+    draft.children.every(isFinished)
+  );
+}
+
 function collectGroups(
   drafts: Iterable<Draft>,
   parentOf: (draft: Draft) => Draft | null,
@@ -291,7 +315,7 @@ function collectGroups(
     if (isCleared(draft)) continue;
     const key = draft.shell.group?.id ?? ungroupedKey(projectId);
     const entry = families.get(key) ?? { name: draft.shell.group?.name ?? null, agents: [] };
-    entry.agents.push(...familyOf(draft));
+    entry.agents.push(...familyOf(draft).filter((agent) => !isFinished(agent)));
     families.set(key, entry);
   }
   const groups = [...families].map(([key, { name, agents }]) => ({
@@ -311,7 +335,8 @@ function collectGroups(
 
 /**
  * The project's agents that are not settled. Settling a thread clears it and its subagents, unless
- * one of them is still at work or needs the user.
+ * one of them is still at work or needs the user. The finished subagents of an open thread are
+ * only counted, until the user asks to see them.
  */
 export function buildAgentGraph(input: {
   readonly shells: ReadonlyArray<EnvironmentThreadShell>;
@@ -320,6 +345,8 @@ export function buildAgentGraph(input: {
   readonly scope: AgentGraphScope;
   /** Keys of the groups not to show. Ignored in a project where no thread is in a group. */
   readonly hiddenGroups?: ReadonlySet<string>;
+  /** Keys of the lanes whose finished subagents are drawn too. */
+  readonly finishedShownIn?: ReadonlySet<string>;
   readonly now: number;
 }): AgentGraph {
   const drafts = new Map<string, Draft>();
@@ -435,7 +462,9 @@ export function buildAgentGraph(input: {
   });
 
   const counts = emptyActivityCounts();
-  const lanes = shownRoots.map((root) => layOutLane(root));
+  const lanes = shownRoots.map((root) =>
+    layOutLane(root, input.finishedShownIn?.has(root.key) === true),
+  );
   for (const lane of lanes) {
     for (const activity of Object.keys(counts) as AgentActivity[]) {
       counts[activity] += lane.counts[activity];
@@ -448,12 +477,13 @@ export function buildAgentGraph(input: {
  * Depth sets the column and each leaf takes the next row. A parent shares its first child's row,
  * so the thread a lane belongs to stays at the top however many agents it started.
  */
-function layOutLane(root: Draft): AgentLane {
+function layOutLane(root: Draft, showFinished: boolean): AgentLane {
   const nodes: AgentNode[] = [];
   const edges: AgentEdge[] = [];
   const counts = emptyActivityCounts();
   let rows = 0;
   let maxDepth = 0;
+  let finishedCount = 0;
 
   const place = (draft: Draft, depth: number, edgeKind: AgentEdgeKind | null): void => {
     maxDepth = Math.max(maxDepth, depth);
@@ -473,8 +503,14 @@ function layOutLane(root: Draft): AgentLane {
       x: depth * (NODE_WIDTH + COLUMN_GAP),
       y: rows * (NODE_HEIGHT + ROW_GAP),
     });
-    if (draft.children.length === 0) rows += 1;
-    for (const child of draft.children) {
+    const children = draft.children.filter((child) => {
+      if (!isFinished(child)) return true;
+      // What it started is finished too. Drawn, each of those is counted on its own turn.
+      finishedCount += showFinished ? 1 : familyOf(child).length;
+      return showFinished;
+    });
+    if (children.length === 0) rows += 1;
+    for (const child of children) {
       place(child, depth + 1, child.edgeKind);
       edges.push({
         key: `${draft.key}->${child.key}`,
@@ -493,8 +529,13 @@ function layOutLane(root: Draft): AgentLane {
     nodes,
     edges,
     width: (maxDepth + 1) * NODE_WIDTH + maxDepth * COLUMN_GAP,
-    height: rows * (NODE_HEIGHT + ROW_GAP) - ROW_GAP,
+    height: Math.max(
+      rows * (NODE_HEIGHT + ROW_GAP) - ROW_GAP,
+      finishedCount === 0 ? 0 : FINISHED_BUTTON_Y + FINISHED_BUTTON_HEIGHT,
+    ),
     agentCount: Object.values(counts).reduce((sum, count) => sum + count, 0),
+    finishedCount,
+    showsFinished: showFinished,
     counts,
   };
 }

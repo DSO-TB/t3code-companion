@@ -23510,5 +23510,7 @@
   "3968786e47ee0db0": "Hide all",
   "f05e65df7ade9ef8": "Some groups are hidden, and nothing in the others matches.",
   "738e240c9fd1c37d": "This project has no open threads. Settled threads are cleared from here.",
-  "a2d2fea577717a3d": "Show all groups"
+  "a2d2fea577717a3d": "Show all groups",
+  "8fb9b210c75e5adc": "1 finished subagent",
+  "e6d1cb1c9dfa47ec": [["count"], " finished subagents"]
 }

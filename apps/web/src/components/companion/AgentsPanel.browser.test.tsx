@@ -64,6 +64,7 @@ function panel(onSelect: (key: string) => void = () => {}) {
       scope="all"
       onScopeChange={() => {}}
       onHideGroups={() => {}}
+      onShowFinished={() => {}}
       selected={null}
       onSelect={onSelect}
       onOpenThread={() => {}}
@@ -107,6 +108,44 @@ describe("the agents panel", () => {
     await expect.element(screen.getByText("2 agents · 1 working")).toBeVisible();
   });
 
+  it("opens and puts away a thread's finished subagents", async () => {
+    function Panel() {
+      const [shownIn, setShownIn] = useState<ReadonlySet<string>>(new Set());
+      return (
+        <AgentsPanel
+          graph={buildAgentGraph({
+            shells: [
+              shell("checkout", "Rework the checkout flow"),
+              shell("cart", "Build the cart page", "checkout"),
+              shell("pay", "Add card payments", "checkout"),
+            ],
+            projectId: "project-1",
+            scope: "all",
+            finishedShownIn: shownIn,
+            now: 0,
+          })}
+          activities={new Map()}
+          scope="all"
+          onScopeChange={() => {}}
+          onHideGroups={() => {}}
+          onShowFinished={(key, shown) => setShownIn(new Set(shown ? [key] : []))}
+          selected={null}
+          onSelect={() => {}}
+          onOpenThread={() => {}}
+        />
+      );
+    }
+    await using screen = await render(<Panel />);
+    const finished = screen.getByRole("button", { name: "2 finished subagents" });
+    await expect.element(finished).toBeVisible();
+    expect(screen.getByText("Build the cart page").query()).toBeNull();
+    await finished.click();
+    await expect.element(screen.getByText("Build the cart page")).toBeInTheDocument();
+    await expect.element(screen.getByText("Add card payments")).toBeInTheDocument();
+    await finished.click();
+    await expect.element(screen.getByText("Build the cart page")).not.toBeInTheDocument();
+  });
+
   it("hides and shows agents by group", async () => {
     const grouped = (id: string, title: string, name: string) =>
       ({ ...shell(id, title), group: { id: `g-${name}`, name } }) as EnvironmentThreadShell;
@@ -134,6 +173,7 @@ describe("the agents panel", () => {
                 : new Set([...current].filter((key) => !keys.includes(key))),
             )
           }
+          onShowFinished={() => {}}
           selected={null}
           onSelect={() => {}}
           onOpenThread={() => {}}

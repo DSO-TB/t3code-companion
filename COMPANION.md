@@ -41,7 +41,9 @@ Clicking an agent shows the checkout it works in; double-clicking opens its thre
 picked, the code is that of the thread opened last.
 
 Settling or archiving a thread clears it and its subagents from the panel, unless one of them is
-still working or needs you; then it stays, dimmed, until that is over. With T3's thread groups on
+still working or needs you; then it stays, dimmed, until that is over. An open thread's finished
+subagents are put away too: the line under its card says how many, and opens them. A subagent that
+failed stays until it is settled. With T3's thread groups on
 (Settings → Labs) and in use, **Groups** shows and hides agents by group. Subagents go with their
 thread. The choice is remembered, and a new group starts out shown.
 

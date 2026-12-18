@@ -74,6 +74,7 @@ export function CompanionView(props: {
     NO_HIDDEN_GROUPS,
     HiddenGroups,
   );
+  const [finishedShownIn, setFinishedShownIn] = useState<ReadonlySet<string>>(() => new Set());
   const [panes, setPanes] = useState<CompanionPanes>({ files: true, code: true, agents: true });
   const [mode, setMode] = useState<WorkspaceMode>({ side: "files", main: "edit" });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -93,6 +94,7 @@ export function CompanionView(props: {
     projectId,
     scope,
     hiddenGroups: new Set(hiddenGroups),
+    finishedShownIn,
     now,
   });
   const nodes = graph.lanes.flatMap((lane) => lane.nodes);
@@ -296,6 +298,14 @@ export function CompanionView(props: {
               setHiddenGroups((current) => {
                 const others = current.filter((key) => !keys.includes(key));
                 return hidden ? [...others, ...keys].slice(-MAX_HIDDEN_GROUPS) : others;
+              })
+            }
+            onShowFinished={(laneKey, show) =>
+              setFinishedShownIn((current) => {
+                const next = new Set(current);
+                if (show) next.add(laneKey);
+                else next.delete(laneKey);
+                return next;
               })
             }
             selected={shown}

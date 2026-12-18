@@ -2,6 +2,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  FINISHED_BUTTON_HEIGHT,
+  FINISHED_BUTTON_Y,
   NODE_HEIGHT,
   NODE_WIDTH,
   agentActivity,
@@ -109,7 +111,7 @@ describe("the agent graph", () => {
     const graph = buildAgentGraph({
       shells: [
         shell("elsewhere", { projectId: "project-2" }),
-        child("mine", "elsewhere", "subagent"),
+        child("mine", "elsewhere", "subagent", running),
         shell("unrelated", { projectId: "project-2" }),
       ],
       projectId: "project-1",
@@ -179,7 +181,7 @@ describe("the agent graph", () => {
 
   it("survives a lineage cycle", () => {
     const graph = buildAgentGraph({
-      shells: [child("a", "b", "subagent"), child("b", "a", "subagent")],
+      shells: [child("a", "b", "fork"), child("b", "a", "fork")],
       projectId: null,
       scope: "all",
       now: NOW,
@@ -205,13 +207,6 @@ describe("settled threads", () => {
         shell("open"),
       ]),
     ).toEqual(["open"]);
-  });
-
-  it("keeps a finished subagent of a thread that is still open", () => {
-    expect(titles([shell("open"), child("sub", "open", "subagent", settled)])).toEqual([
-      "open",
-      "sub",
-    ]);
   });
 
   it("keeps a settled thread while an agent it started still works", () => {
@@ -243,12 +238,88 @@ describe("settled threads", () => {
   });
 });
 
+describe("finished subagents", () => {
+  const settled = { settledOverride: "settled", settledAt: "2026-12-17T11:30:00.000Z" };
+  const laneOf = (
+    agents: ReadonlyArray<EnvironmentThreadShell>,
+    finishedShownIn: ReadonlyArray<string> = [],
+  ) => {
+    const { lanes } = buildAgentGraph({
+      shells: [shell("open"), ...agents],
+      projectId: "project-1",
+      scope: "all",
+      finishedShownIn: new Set(finishedShownIn),
+      now: NOW,
+    });
+    expect(lanes).toHaveLength(1);
+    return lanes[0]!;
+  };
+  const titles = (lane: AgentGraph["lanes"][number]) =>
+    lane.nodes.map((node) => node.title).toSorted();
+
+  it("only counts them until they are asked for", () => {
+    const agents = [
+      child("busy", "open", "subagent", running),
+      child("done", "open", "subagent", settled),
+      child("done-sub", "done", "subagent", settled),
+      child("idle", "open", "subagent"),
+    ];
+    const hidden = laneOf(agents);
+    expect(titles(hidden)).toEqual(["busy", "open"]);
+    expect(hidden).toMatchObject({ agentCount: 2, finishedCount: 3, showsFinished: false });
+    const shown = laneOf(agents, ["t:env-1:open"]);
+    expect(titles(shown)).toEqual(["busy", "done", "done-sub", "idle", "open"]);
+    expect(shown).toMatchObject({ agentCount: 5, finishedCount: 3, showsFinished: true });
+  });
+
+  it("leaves room under a lone thread for the button that opens them", () => {
+    const lane = laneOf([child("done", "open", "subagent")]);
+    expect(lane.nodes).toHaveLength(1);
+    expect(lane.height).toBeGreaterThanOrEqual(FINISHED_BUTTON_Y + FINISHED_BUTTON_HEIGHT);
+  });
+
+  it("keeps one that still has something under way", () => {
+    const agents = [
+      child("parent", "open", "subagent", settled),
+      child("busy", "parent", "subagent", running),
+      child("counting", "open", "subagent", { runningSubagentCount: 1 }),
+      child("parked", "open", "subagent", {
+        pendingBackgroundTasks: [{ taskId: "t", kind: "command", awaited: true }],
+      }),
+    ];
+    const lane = laneOf(agents);
+    expect(titles(lane)).toEqual(["busy", "counting", "open", "parent", "parked"]);
+    expect(lane.finishedCount).toBe(0);
+  });
+
+  it("keeps one that failed until it is settled", () => {
+    const failed = { runtime: { status: "failed" } };
+    const lane = laneOf([
+      child("failed", "open", "subagent", failed),
+      child("failed-before", "open", "subagent", { ...failed, ...settled }),
+    ]);
+    expect(titles(lane)).toEqual(["failed", "open"]);
+    expect(lane.finishedCount).toBe(1);
+  });
+
+  it("keeps idle forks, and the subagent one came from", () => {
+    const lane = laneOf([
+      child("fork", "open", "fork"),
+      child("sub", "open", "subagent"),
+      child("sub-fork", "sub", "fork"),
+    ]);
+    expect(titles(lane)).toEqual(["fork", "open", "sub", "sub-fork"]);
+    expect(lane.finishedCount).toBe(0);
+  });
+});
+
 describe("thread groups", () => {
   const cart = { group: { id: "g-cart", name: "Cart" } };
   const auth = { group: { id: "g-auth", name: "Auth" } };
   const shells = [
     shell("cart-1", cart),
     child("cart-sub", "cart-1", "subagent", running),
+    child("cart-sub-done", "cart-1", "subagent"),
     child("cart-fork", "cart-1", "fork", auth),
     shell("auth-1", auth),
     shell("loose"),
@@ -310,7 +381,7 @@ describe("lanes", () => {
       shells: [
         shell("alpha"),
         child("alpha-sub", "alpha", "subagent", running),
-        child("alpha-sub-sub", "alpha-sub", "subagent"),
+        child("alpha-sub-sub", "alpha-sub", "subagent", { runtime: { status: "waiting" } }),
         shell("beta", { updatedAt: "2026-12-17T10:00:00.000Z" }),
       ],
       projectId: "project-1",
@@ -342,6 +413,7 @@ describe("lanes", () => {
       ],
       projectId: "project-1",
       scope: "all",
+      finishedShownIn: new Set(["t:env-1:alpha"]),
       now: NOW,
     });
     const lane = graph.lanes[0]!;

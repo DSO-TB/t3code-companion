@@ -34,6 +34,8 @@ import {
   type AgentLane,
   type AgentNode,
   COLUMN_GAP,
+  FINISHED_BUTTON_HEIGHT,
+  FINISHED_BUTTON_Y,
   NODE_HEIGHT,
   NODE_WIDTH,
   edgePath,
@@ -255,6 +257,8 @@ export function AgentsPanel(props: {
   readonly onScopeChange: (scope: AgentGraphScope) => void;
   /** Hides groups, or shows them again, by key. */
   readonly onHideGroups: (keys: ReadonlyArray<string>, hidden: boolean) => void;
+  /** Shows a lane's finished subagents, or puts them away again. */
+  readonly onShowFinished: (laneKey: string, shown: boolean) => void;
   readonly selected: AgentNode | null;
   readonly onSelect: (key: string) => void;
   readonly onOpenThread: (node: AgentNode) => void;
@@ -376,6 +380,7 @@ export function AgentsPanel(props: {
               lane={lane}
               activities={props.activities}
               selectedKey={selected?.key ?? null}
+              onShowFinished={(shown) => props.onShowFinished(lane.key, shown)}
               onSelect={props.onSelect}
               onOpenThread={props.onOpenThread}
             />
@@ -390,14 +395,17 @@ function Lane(props: {
   readonly lane: AgentLane;
   readonly activities: ReadonlyMap<string, LiveActivity>;
   readonly selectedKey: string | null;
+  readonly onShowFinished: (shown: boolean) => void;
   readonly onSelect: (key: string) => void;
   readonly onOpenThread: (node: AgentNode) => void;
 }) {
   const gt = useGT();
   const laneSummary = useLaneSummary();
-  const [collapsed, setCollapsed] = useState(false);
+  const [folded, setFolded] = useState(false);
   const { lane } = props;
   const single = lane.nodes.length === 1;
+  // A lone card has no arrow to unfold it with.
+  const collapsed = folded && !single;
   const nodes = collapsed ? [lane.root] : lane.nodes;
   const positions = new Map(lane.nodes.map((node) => [node.key, node]));
 
@@ -456,7 +464,7 @@ function Lane(props: {
                 collapsed ? gt`Show the agents it started` : gt`Hide the agents it started`
               }
               aria-expanded={!collapsed}
-              onClick={() => setCollapsed(!collapsed)}
+              onClick={() => setFolded(!collapsed)}
               className="flex h-full w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >
               <ChevronRightIcon
@@ -466,6 +474,13 @@ function Lane(props: {
           ) : null}
         </AgentCard>
       ))}
+      {collapsed || lane.finishedCount === 0 ? null : (
+        <FinishedButton
+          count={lane.finishedCount}
+          shown={lane.showsFinished}
+          onShow={props.onShowFinished}
+        />
+      )}
     </div>
   );
   return (
@@ -473,12 +488,37 @@ function Lane(props: {
       className={cn(
         "w-fit rounded-xl border",
         // One card needs no frame of its own: a border here would only box it twice.
-        single ? "border-transparent" : "border-border/60 bg-muted/30",
+        single && lane.finishedCount === 0 ? "border-transparent" : "border-border/60 bg-muted/30",
       )}
       style={{ ...laneSpan(lane, collapsed), padding: LANE_PADDING }}
     >
       {body}
     </li>
+  );
+}
+
+function FinishedButton(props: {
+  readonly count: number;
+  readonly shown: boolean;
+  readonly onShow: (shown: boolean) => void;
+}) {
+  const gt = useGT();
+  const { count, shown } = props;
+  return (
+    <button
+      type="button"
+      aria-expanded={shown}
+      onClick={() => props.onShow(!shown)}
+      className="absolute left-0 flex cursor-pointer items-center gap-1 rounded-md px-2 text-muted-foreground text-xs tabular-nums hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      style={{ top: FINISHED_BUTTON_Y, height: FINISHED_BUTTON_HEIGHT, maxWidth: NODE_WIDTH }}
+    >
+      <ChevronRightIcon
+        className={cn("size-3.5 shrink-0 transition-transform", shown && "rotate-90")}
+      />
+      <span className="truncate">
+        {count === 1 ? gt`1 finished subagent` : gt`${{ count }} finished subagents`}
+      </span>
+    </button>
   );
 }
 
