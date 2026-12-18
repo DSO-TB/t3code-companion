@@ -88,6 +88,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  NetworkIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
@@ -2031,6 +2032,25 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:agent-map",
+    searchTerms: [
+      "agent map",
+      "agents",
+      "graph",
+      "companion",
+      "subagents",
+      "tree",
+      "relationships",
+    ],
+    title: gt`Open agent map`,
+    icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/companion" });
+    },
+  });
 
   actionItems.push({
     kind: "action",

@@ -2868,3 +2868,15 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Agent map: an edge into a working agent flows toward it. */
+@keyframes companion-edge-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .companion-edge-flow {
+    animation: companion-edge-flow 0.9s linear infinite;
+  }
+}
