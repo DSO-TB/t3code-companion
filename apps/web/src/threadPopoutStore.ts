@@ -223,6 +223,27 @@ export function makeNodesWithThisDocument(child: Document): void {
     createComment: { value: document.createComment.bind(document) },
     createDocumentFragment: { value: document.createDocumentFragment.bind(document) },
   });
+  shareNodeTypes(child);
+}
+
+const NODE_TYPE_NAME =
+  /^(?:Node|CharacterData|Text|Comment|DocumentFragment|ShadowRoot|\w*Element)$/;
+
+/**
+ * Nodes the browser makes from markup, as `innerHTML` does, skip the document's methods and can
+ * still get the child window's types. The code editor draws its lines that way, and stops working
+ * when it does not recognize them. Each of those types therefore extends this page's own.
+ */
+function shareNodeTypes(child: Document): void {
+  const view = child.defaultView;
+  if (view === null) return;
+  for (const name of Object.getOwnPropertyNames(view)) {
+    if (!NODE_TYPE_NAME.test(name)) continue;
+    const theirs: unknown = Reflect.get(view, name);
+    const ours: unknown = Reflect.get(window, name);
+    if (typeof theirs !== "function" || typeof ours !== "function") continue;
+    if (theirs !== ours) Object.setPrototypeOf(theirs.prototype, ours.prototype);
+  }
 }
 
 export function createPopoutContainer(child: Document): HTMLElement {
