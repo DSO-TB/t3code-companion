@@ -8,7 +8,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
@@ -238,9 +238,11 @@ function filePreview(
   workspaceMutationId: string | null = null,
   reveal: { line: number; requestId: number } | null = null,
   thread = threadRef,
+  externalExplorer = false,
 ) {
   return (
     <FilePreviewPanel
+      externalExplorer={externalExplorer}
       environmentId={environmentId}
       cwd="/workspace"
       projectName="Project"
@@ -278,6 +280,26 @@ function deepActiveElement() {
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
   return active;
 }
+
+describe("a host that draws the file tree itself", () => {
+  it("gets the open file without a second explorer or its toggle", async () => {
+    using _settings = setup();
+    state.file = {
+      relativePath: "notes.txt",
+      contents: "hello\n",
+      byteLength: 6,
+      truncated: false,
+    };
+    const explorer = () => page.getByRole("complementary", { name: "File explorer" }).query();
+    const toggle = () => page.getByRole("button", { name: /file explorer$/ }).query();
+
+    await using screen = await render(filePreview("notes.txt"));
+    await vi.waitFor(() => expect(toggle()).not.toBeNull());
+    await screen.rerender(filePreview("notes.txt", null, null, threadRef, true));
+    await vi.waitFor(() => expect(toggle()).toBeNull());
+    expect(explorer()).toBeNull();
+  });
+});
 
 describe("source file focus", () => {
   it("hands panel focus to the file's editor, which owns mod+f", async () => {

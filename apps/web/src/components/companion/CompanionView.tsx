@@ -1,18 +1,13 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { AppWindowIcon, ExternalLinkIcon, MaximizeIcon, PictureInPicture2Icon } from "lucide-react";
-import { useRef, useState } from "react";
+import { AppWindowIcon, ExternalLinkIcon } from "lucide-react";
+import { useState } from "react";
 
 import { isElectron } from "~/env";
 import { useProjects, useThreadShells } from "../../state/entities";
-import { popOutThread } from "../../threadPopoutActions";
-import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
@@ -20,46 +15,31 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
-  ActivityDot,
-  AgentGraphCanvas,
-  type CanvasView,
-  INITIAL_VIEW,
-  fitView,
-  useActivityLabel,
-  useNodeLabels,
-} from "./AgentGraphCanvas";
-import {
-  type AgentActivity,
   type AgentGraphScope,
   type AgentNode,
-  NODE_HEIGHT,
-  NODE_WIDTH,
   agentWorkspaceRoot,
   buildAgentGraph,
-  lastVisitedProjectId,
+  lastVisitedThread,
   resolveCompanionProject,
+  threadNodeKey,
 } from "./agentGraph.logic";
-import { CodePane } from "./CodePane";
+import { AgentsPanel } from "./AgentsPanel";
+import { BottomDock } from "./BottomDock";
+import { CodeWorkspace } from "./CodeWorkspace";
 import {
   companionWindowSupported,
   openCompanionWindow,
   readCompanionAutoOpen,
   writeCompanionAutoOpen,
 } from "./companionWindowStore";
-import { ThreadOutline } from "./ThreadOutline";
 
-type CompanionLayout = "split" | "map" | "code";
-
-const SUMMARY_ORDER: ReadonlyArray<AgentActivity> = ["needs-you", "working", "waiting", "failed"];
-
-function shellRef(shell: EnvironmentThreadShell): ScopedThreadRef {
-  return { environmentId: shell.environmentId, threadId: shell.id };
-}
+type CompanionPane = "files" | "agents";
 
 /**
- * The companion: a project's threads broken down by top-level thread, the map of how its agents
- * relate, and the code of whichever agent is selected. Drawn as a page in the main window, or in
- * a desktop window of its own, where it follows the project the main window shows.
+ * The companion, laid out as an editor: a project's files on the left, the open file in the middle,
+ * and every agent working in the project along the bottom. Selecting an agent shows the checkout it
+ * works in. Drawn as a page in the main window, or in a desktop window of its own, where it follows
+ * the project the main window shows.
  */
 export function CompanionView(props: {
   readonly surface: "page" | "window";
@@ -68,8 +48,6 @@ export function CompanionView(props: {
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const activityLabel = useActivityLabel();
-  const labels = useNodeLabels();
   const shells = useThreadShells();
   const projects = useProjects().filter((project) => project.archivedAt == null);
   const [now] = useState(() => Date.now());
@@ -77,63 +55,58 @@ export function CompanionView(props: {
     null,
   );
   const [scope, setScope] = useState<AgentGraphScope>("recent");
-  const [layout, setLayout] = useState<CompanionLayout>("split");
+  const [panes, setPanes] = useState<ReadonlyArray<CompanionPane>>(["files", "agents"]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [view, setView] = useState<CanvasView>(INITIAL_VIEW);
+  // The open file of each checkout, so going back to an agent goes back to its file.
+  const [openPaths, setOpenPaths] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [autoOpen, setAutoOpen] = useState(readCompanionAutoOpen);
-  const mapHostRef = useRef<HTMLDivElement>(null);
 
   const projectId = resolveCompanionProject({
     pick,
     mainProjectId: props.mainProjectId,
-    lastVisitedProjectId: lastVisitedProjectId(shells),
+    lastVisitedProjectId: lastVisitedThread(shells)?.projectId ?? null,
     availableProjectIds: projects.map((project) => project.id),
   });
   const project = projects.find((candidate) => candidate.id === projectId) ?? null;
   const graph = buildAgentGraph({ shells, projectId, scope, now });
-  const selected = graph.nodes.find((node) => node.key === selectedKey) ?? null;
-  // The code follows the selected agent; with nothing selected, the busiest thread.
-  const focused =
-    (selected?.shell != null ? selected : null) ??
-    (selected !== null
-      ? (graph.lanes.find((lane) => lane.key === selected.laneKey)?.root ?? null)
-      : null) ??
-    graph.lanes[0]?.root ??
-    null;
-  const focusedShell = focused?.shell ?? null;
-  const codeRoot =
-    project === null ? null : agentWorkspaceRoot(focusedShell, project.workspaceRoot);
+  const nodes = graph.lanes.flatMap((lane) => lane.nodes);
+  const selected = nodes.find((node) => node.key === selectedKey) ?? null;
+  // Until an agent is picked, the code is that of the thread the user had open last. It never
+  // follows whichever agent is busiest: that would change the files under someone reading them.
+  const shell =
+    selected?.shell ??
+    lastVisitedThread(shells.filter((candidate) => candidate.projectId === projectId));
+  const shown =
+    selected ??
+    (shell === null ? null : (nodes.find((node) => node.key === threadNodeKey(shell)) ?? null));
+  const environmentId = shell?.environmentId ?? project?.environmentId ?? null;
+  const cwd = agentWorkspaceRoot(shell, project?.workspaceRoot ?? null);
+  const checkoutKey = `${environmentId}:${cwd}`;
+  const checkoutActivity = shells
+    .filter(
+      (candidate) =>
+        candidate.environmentId === environmentId &&
+        (candidate.worktreePath === cwd ||
+          (candidate.worktreePath === null &&
+            candidate.projectId === projectId &&
+            project?.workspaceRoot === cwd)),
+    )
+    .map((candidate) => `${candidate.id}=${candidate.runtime?.status ?? ""}`)
+    .join();
 
   const openThread = (node: AgentNode) => {
     if (node.shell === null) return;
     void navigate({
       to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(shellRef(node.shell)),
+      params: buildThreadRouteParams({
+        environmentId: node.shell.environmentId,
+        threadId: node.shell.id,
+      }),
     });
-  };
-  const fit = () => {
-    const host = mapHostRef.current;
-    if (host === null) return;
-    setView(fitView(graph, host.clientWidth, host.clientHeight));
-  };
-  /** Selects a node and, when the map is showing, brings it into view. */
-  const selectAndReveal = (key: string) => {
-    setSelectedKey(key);
-    const node = graph.nodes.find((candidate) => candidate.key === key);
-    const host = mapHostRef.current;
-    if (node === undefined || host === null) return;
-    setView((current) => ({
-      ...current,
-      x: host.clientWidth / 2 - (node.x + NODE_WIDTH / 2) * current.k,
-      y: host.clientHeight / 2 - (node.y + NODE_HEIGHT / 2) * current.k,
-    }));
   };
   const openInBrowserWindow = () => {
     window.open(window.location.href, "t3-companion", "popup,width=1440,height=900");
   };
-
-  const showMap = layout !== "code";
-  const showCode = layout !== "map";
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -166,28 +139,15 @@ export function CompanionView(props: {
             </SelectPopup>
           </Select>
           <ToggleGroup
-            aria-label={gt`Which threads to show`}
-            value={[scope]}
-            onValueChange={(next) => {
-              const value = next[0];
-              if (value === "active" || value === "recent" || value === "all") setScope(value);
-            }}
+            multiple
+            aria-label={gt`Panels to show`}
+            value={panes}
+            onValueChange={(next) =>
+              setPanes(next.filter((value) => value === "files" || value === "agents"))
+            }
           >
-            <Toggle value="active">{gt`Active`}</Toggle>
-            <Toggle value="recent">{gt`Today`}</Toggle>
-            <Toggle value="all">{gt`All`}</Toggle>
-          </ToggleGroup>
-          <ToggleGroup
-            aria-label={gt`Layout`}
-            value={[layout]}
-            onValueChange={(next) => {
-              const value = next[0];
-              if (value === "split" || value === "map" || value === "code") setLayout(value);
-            }}
-          >
-            <Toggle value="split">{gt`Split`}</Toggle>
-            <Toggle value="map">{gt`Map`}</Toggle>
-            <Toggle value="code">{gt`Code`}</Toggle>
+            <Toggle value="files">{gt`Files`}</Toggle>
+            <Toggle value="agents">{gt`Agents`}</Toggle>
           </ToggleGroup>
           {props.surface === "page" && companionWindowSupported ? (
             <Button size="sm" variant="outline" onClick={() => void openCompanionWindow()}>
@@ -206,7 +166,7 @@ export function CompanionView(props: {
             </Button>
           ) : null}
           {props.surface === "window" ? (
-            <Label>
+            <Label className="shrink-0 whitespace-nowrap">
               <Switch
                 size="sm"
                 checked={autoOpen}
@@ -221,147 +181,48 @@ export function CompanionView(props: {
         </div>
       </WorkspacePageHeader>
 
-      <div className="flex items-center gap-3 border-b px-4 py-1.5 text-muted-foreground text-xs">
-        {SUMMARY_ORDER.map((activity) => (
-          <span key={activity} className="inline-flex items-center gap-1.5 tabular-nums">
-            <ActivityDot activity={activity} />
-            {activityLabel(activity)}
-            <span className="text-foreground">{graph.counts[activity]}</span>
-          </span>
-        ))}
-        <span className="ml-auto truncate">
-          {props.surface === "window" ? (
-            <T>Follows the project open in T3.</T>
-          ) : (
-            <T>Click an agent to see its code. Double-click to open its thread.</T>
-          )}
-        </span>
-      </div>
-
-      {graph.lanes.length === 0 ? (
+      {project !== null && environmentId !== null && cwd !== null ? (
+        <CodeWorkspace
+          key={checkoutKey}
+          environmentId={environmentId}
+          cwd={cwd}
+          projectName={project.title}
+          projectId={project.id}
+          threadRef={shell === null ? null : { environmentId, threadId: shell.id }}
+          worktreeOf={
+            shell !== null && shell.worktreePath !== null && cwd !== project.workspaceRoot
+              ? shell.title.trim() || gt`Untitled thread`
+              : null
+          }
+          checkoutActivity={checkoutActivity}
+          showTree={panes.includes("files")}
+          openPath={openPaths.get(checkoutKey) ?? null}
+          onOpenPath={(path) => setOpenPaths((current) => new Map(current).set(checkoutKey, path))}
+        />
+      ) : (
         <Empty className="flex-1">
           <EmptyHeader>
             <EmptyTitle>
-              <T>No agents to show</T>
+              <T>No project open</T>
             </EmptyTitle>
             <EmptyDescription>
-              {scope === "all" ? (
-                <T>This project has no threads yet.</T>
-              ) : (
-                <T>Nothing is running here. Show more with Today or All.</T>
-              )}
+              <T>Pick a project above to see its files and agents.</T>
             </EmptyDescription>
           </EmptyHeader>
-          {scope !== "all" ? (
-            <EmptyContent>
-              <Button variant="outline" size="sm" onClick={() => setScope("all")}>
-                <T>Show all threads</T>
-              </Button>
-            </EmptyContent>
-          ) : null}
         </Empty>
-      ) : (
-        <div className="flex min-h-0 flex-1">
-          <aside className="flex w-80 shrink-0 flex-col border-r">
-            <ThreadOutline
-              graph={graph}
-              selectedKey={focused?.key ?? null}
-              onSelect={selectAndReveal}
-              onOpen={(key) => {
-                const node = graph.nodes.find((candidate) => candidate.key === key);
-                if (node !== undefined) openThread(node);
-              }}
-            />
-          </aside>
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {focused !== null ? (
-              <div className="flex shrink-0 items-center gap-3 border-b px-3 py-2">
-                <ActivityDot activity={focused.activity} />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium text-sm">{labels.title(focused)}</span>
-                  <span className="truncate text-muted-foreground text-xs">
-                    {activityLabel(focused.activity)}
-                    {focusedShell?.modelSelection?.model
-                      ? ` · ${focusedShell.modelSelection.model}`
-                      : null}
-                    {focusedShell?.branch ? ` · ${focusedShell.branch}` : null}
-                    {focusedShell ? (
-                      <>
-                        {" · "}
-                        <RelativeTime timestamp={focusedShell.updatedAt} />
-                      </>
-                    ) : null}
-                  </span>
-                </div>
-                {showMap ? (
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={gt`Fit map to view`}
-                    onClick={fit}
-                  >
-                    <MaximizeIcon />
-                  </Button>
-                ) : null}
-                {focusedShell !== null ? (
-                  <>
-                    <Button size="sm" variant="outline" onClick={() => openThread(focused)}>
-                      <T>Open thread</T>
-                    </Button>
-                    {threadPopoutsSupported ? (
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label={gt`Pop out this thread`}
-                        onClick={() => popOutThread(shellRef(focusedShell))}
-                      >
-                        <PictureInPicture2Icon />
-                      </Button>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-            {showMap ? (
-              <div
-                ref={mapHostRef}
-                className={showCode ? "flex min-h-0 basis-2/5 border-b" : "flex min-h-0 flex-1"}
-              >
-                <AgentGraphCanvas
-                  graph={graph}
-                  selectedKey={focused?.key ?? null}
-                  onSelect={(key) => setSelectedKey(key)}
-                  onOpen={openThread}
-                  view={view}
-                  onViewChange={setView}
-                />
-              </div>
-            ) : null}
-            {showCode ? (
-              project !== null && codeRoot !== null && focusedShell !== null ? (
-                <CodePane
-                  key={`${focusedShell.environmentId}:${codeRoot}`}
-                  environmentId={focusedShell.environmentId}
-                  threadRef={shellRef(focusedShell)}
-                  cwd={codeRoot}
-                  projectName={project.title}
-                  projectId={project.id}
-                  agentTitle={labels.title(focused!)}
-                  onWorktree={focusedShell.worktreePath !== null}
-                />
-              ) : (
-                <Empty className="flex-1">
-                  <EmptyHeader>
-                    <EmptyDescription>
-                      <T>Select an agent to see its code.</T>
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )
-            ) : null}
-          </div>
-        </div>
       )}
+      {panes.includes("agents") && project !== null ? (
+        <BottomDock>
+          <AgentsPanel
+            graph={graph}
+            scope={scope}
+            onScopeChange={setScope}
+            selected={shown}
+            onSelect={setSelectedKey}
+            onOpenThread={openThread}
+          />
+        </BottomDock>
+      ) : null}
     </div>
   );
 }

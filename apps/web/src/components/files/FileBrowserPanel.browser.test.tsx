@@ -162,4 +162,20 @@ describe("FileBrowserPanel", () => {
     expect(findTreeRow("lib/generated-existing.ts")).not.toBeNull();
     await expect.element(search).toHaveValue("generated-");
   });
+
+  it("says when a folder has no files instead of showing a blank panel", async () => {
+    using _listing = withDirectoryListing([]);
+    await using screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/empty"
+        projectName="empty"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    await expect.element(screen.getByText("This folder has no files yet.")).toBeVisible();
+  });
 });

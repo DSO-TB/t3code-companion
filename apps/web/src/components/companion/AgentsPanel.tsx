@@ -1,0 +1,419 @@
+import { T, useGT } from "gt-react";
+import {
+  BotIcon,
+  ChevronRightIcon,
+  GitForkIcon,
+  GlobeIcon,
+  PictureInPicture2Icon,
+  WorkflowIcon,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
+
+import { cn } from "../../lib/utils";
+import { popOutThread } from "../../threadPopoutActions";
+import { threadPopoutsSupported } from "../../threadPopoutStore";
+import { Button } from "../ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  type AgentActivity,
+  type AgentEdgeKind,
+  type AgentGraph,
+  type AgentGraphScope,
+  type AgentLane,
+  type AgentNode,
+  COLUMN_GAP,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  edgePath,
+} from "./agentGraph.logic";
+
+/** Activities worth counting, most pressing first. */
+const COUNTED: ReadonlyArray<AgentActivity> = ["needs-you", "working", "waiting", "failed"];
+
+const DOT_CLASS: Record<AgentActivity, string> = {
+  "needs-you": "bg-amber-500 motion-safe:animate-pulse",
+  working: "bg-emerald-500 motion-safe:animate-pulse",
+  waiting: "bg-sky-500",
+  failed: "bg-red-500",
+  idle: "bg-muted-foreground/40",
+};
+
+const NODE_CLASS: Record<AgentActivity, string> = {
+  "needs-you": "border-amber-500/70",
+  working: "border-emerald-500/70",
+  waiting: "border-sky-500/50",
+  failed: "border-red-500/60",
+  idle: "border-border",
+};
+
+const EDGE_CLASS: Record<AgentEdgeKind, string> = {
+  subagent: "stroke-violet-500/70",
+  fork: "stroke-sky-500/70",
+  delegated: "stroke-amber-500/70",
+  workflow: "stroke-emerald-500/60",
+  child: "stroke-muted-foreground/40",
+};
+
+const LANE_PADDING = 8;
+const LANE_GAP = 8;
+/** Rows of the packing grid: small, so a lane's span comes close to its height. */
+const GRID_ROW = 8;
+
+/** The grid cells a lane covers, so single cards fill the space beside a tall lane. */
+function laneSpan(lane: AgentLane, collapsed: boolean) {
+  const height = (collapsed ? NODE_HEIGHT : lane.height) + LANE_PADDING * 2 + LANE_GAP;
+  const columns = collapsed ? 1 : Math.max(...lane.nodes.map((node) => node.depth)) + 1;
+  return {
+    gridColumn: `span ${columns}`,
+    gridRow: `span ${Math.ceil(height / GRID_ROW)}`,
+  };
+}
+
+function useActivityLabel() {
+  const gt = useGT();
+  return (activity: AgentActivity): string => {
+    switch (activity) {
+      case "needs-you":
+        return gt`Needs you`;
+      case "working":
+        return gt`Working`;
+      case "waiting":
+        return gt`Waiting`;
+      case "failed":
+        return gt`Failed`;
+      case "idle":
+        return gt`Idle`;
+    }
+  };
+}
+
+/** A node's title, with a label by kind for one whose source has none. */
+function useNodeTitle() {
+  const gt = useGT();
+  return (node: AgentNode): string => {
+    if (node.title !== "") return node.title;
+    if (node.kind === "workflow") return gt`Workflow run`;
+    if (node.kind === "remote") return gt`Thread on another machine`;
+    return gt`Untitled thread`;
+  };
+}
+
+function useRelationLabel() {
+  const gt = useGT();
+  return (kind: AgentEdgeKind | null): string | null => {
+    switch (kind) {
+      case "subagent":
+        return gt`subagent`;
+      case "fork":
+        return gt`fork`;
+      case "delegated":
+        return gt`delegated`;
+      case "workflow":
+        return gt`step`;
+      case "child":
+      case null:
+        return null;
+    }
+  };
+}
+
+/** "4 agents · 1 working · 1 needs you": what a thread started, most pressing first. */
+function useLaneSummary() {
+  const gt = useGT();
+  const activityLabel = useActivityLabel();
+  return (lane: AgentLane): string => {
+    const parts = [lane.agentCount === 1 ? gt`1 agent` : gt`${{ count: lane.agentCount }} agents`];
+    for (const activity of COUNTED) {
+      const count = lane.counts[activity];
+      if (count > 0) parts.push(`${count} ${activityLabel(activity).toLowerCase()}`);
+    }
+    return parts.join(" · ");
+  };
+}
+
+function ActivityDot(props: { readonly activity: AgentActivity }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("inline-block size-2 shrink-0 rounded-full", DOT_CLASS[props.activity])}
+    />
+  );
+}
+
+function NodeKindIcon(props: { readonly node: AgentNode }) {
+  const className = "size-3.5 shrink-0 text-muted-foreground";
+  if (props.node.kind === "workflow") return <WorkflowIcon className={className} />;
+  if (props.node.kind === "remote") return <GlobeIcon className={className} />;
+  if (props.node.edgeKind === "fork") return <GitForkIcon className={className} />;
+  return <BotIcon className={className} />;
+}
+
+/**
+ * Every agent in the project, in one panel. Each top-level thread is a block holding the agents it
+ * started, joined by lines; a thread that started none is a single card.
+ */
+export function AgentsPanel(props: {
+  readonly graph: AgentGraph;
+  readonly scope: AgentGraphScope;
+  readonly onScopeChange: (scope: AgentGraphScope) => void;
+  readonly selected: AgentNode | null;
+  readonly onSelect: (key: string) => void;
+  readonly onOpenThread: (node: AgentNode) => void;
+}) {
+  const gt = useGT();
+  const activityLabel = useActivityLabel();
+  const { graph, scope, selected } = props;
+  const selectedShell = selected?.shell ?? null;
+
+  return (
+    <section aria-label={gt`Agents`} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-center gap-4 border-b px-3 py-1.5 text-muted-foreground text-xs">
+        <h2 className="font-medium text-foreground text-sm">
+          <T>Agents</T>
+        </h2>
+        {COUNTED.map((activity) => (
+          <span
+            key={activity}
+            className={cn(
+              "inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums",
+              graph.counts[activity] === 0 && "opacity-60",
+            )}
+          >
+            <ActivityDot activity={activity} />
+            {activityLabel(activity)}
+            <span className="text-foreground">{graph.counts[activity]}</span>
+          </span>
+        ))}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {selected !== null && selectedShell !== null ? (
+            <>
+              <Button size="sm" variant="outline" onClick={() => props.onOpenThread(selected)}>
+                <T>Open thread</T>
+              </Button>
+              {threadPopoutsSupported ? (
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt`Pop out this thread`}
+                  onClick={() =>
+                    popOutThread({
+                      environmentId: selectedShell.environmentId,
+                      threadId: selectedShell.id,
+                    })
+                  }
+                >
+                  <PictureInPicture2Icon />
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+          <ToggleGroup
+            aria-label={gt`Which threads to show`}
+            value={[scope]}
+            onValueChange={(next) => {
+              const value = next[0];
+              if (value === "active" || value === "recent" || value === "all") {
+                props.onScopeChange(value);
+              }
+            }}
+          >
+            <Toggle value="active">{gt`Active`}</Toggle>
+            <Toggle value="recent">{gt`Today`}</Toggle>
+            <Toggle value="all">{gt`All`}</Toggle>
+          </ToggleGroup>
+        </div>
+      </header>
+      {graph.lanes.length === 0 ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>
+              <T>No agents to show</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              {scope === "all" ? (
+                <T>This project has no threads yet.</T>
+              ) : (
+                <T>Nothing is running here. Show more with Today or All.</T>
+              )}
+            </EmptyDescription>
+          </EmptyHeader>
+          {scope !== "all" ? (
+            <EmptyContent>
+              <Button variant="outline" size="sm" onClick={() => props.onScopeChange("all")}>
+                <T>Show all threads</T>
+              </Button>
+            </EmptyContent>
+          ) : null}
+        </Empty>
+      ) : (
+        <ol
+          className="grid min-h-0 flex-1 grid-flow-dense content-start items-start gap-x-2 overflow-auto p-2"
+          style={{
+            // A lane's columns are its cards and the gaps its lines cross, so both line up.
+            gridTemplateColumns: `repeat(auto-fill, ${NODE_WIDTH + COLUMN_GAP - LANE_GAP}px)`,
+            gridAutoColumns: NODE_WIDTH + COLUMN_GAP - LANE_GAP,
+            gridAutoRows: GRID_ROW,
+          }}
+        >
+          {graph.lanes.map((lane) => (
+            <Lane
+              key={lane.key}
+              lane={lane}
+              selectedKey={selected?.key ?? null}
+              onSelect={props.onSelect}
+              onOpenThread={props.onOpenThread}
+            />
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function Lane(props: {
+  readonly lane: AgentLane;
+  readonly selectedKey: string | null;
+  readonly onSelect: (key: string) => void;
+  readonly onOpenThread: (node: AgentNode) => void;
+}) {
+  const gt = useGT();
+  const laneSummary = useLaneSummary();
+  const [collapsed, setCollapsed] = useState(false);
+  const { lane } = props;
+  const single = lane.nodes.length === 1;
+  const nodes = collapsed ? [lane.root] : lane.nodes;
+  const positions = new Map(lane.nodes.map((node) => [node.key, node]));
+
+  const body = (
+    <div
+      className="relative"
+      style={
+        collapsed
+          ? { width: NODE_WIDTH, height: NODE_HEIGHT }
+          : { width: lane.width, height: lane.height }
+      }
+    >
+      {collapsed || single ? null : (
+        <svg
+          aria-hidden
+          className="pointer-events-none absolute inset-0 overflow-visible"
+          width={lane.width}
+          height={lane.height}
+        >
+          {lane.edges.map((edge) => (
+            <path
+              key={edge.key}
+              d={edgePath(positions.get(edge.from)!, positions.get(edge.to)!)}
+              fill="none"
+              strokeWidth={edge.live ? 2 : 1.5}
+              strokeDasharray={edge.kind === "delegated" || edge.live ? "6 4" : undefined}
+              className={cn(EDGE_CLASS[edge.kind], edge.live && "companion-edge-flow")}
+            />
+          ))}
+        </svg>
+      )}
+      {nodes.map((node) => (
+        <AgentCard
+          key={node.key}
+          node={node}
+          summary={node === lane.root && !single ? laneSummary(lane) : null}
+          selected={node.key === props.selectedKey}
+          onSelect={() => props.onSelect(node.key)}
+          onOpenThread={() => props.onOpenThread(node)}
+        >
+          {node === lane.root && !single ? (
+            <button
+              type="button"
+              aria-label={
+                collapsed ? gt`Show the agents it started` : gt`Hide the agents it started`
+              }
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed(!collapsed)}
+              className="flex h-full w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <ChevronRightIcon
+                className={cn("size-4 transition-transform", !collapsed && "rotate-90")}
+              />
+            </button>
+          ) : null}
+        </AgentCard>
+      ))}
+    </div>
+  );
+  return (
+    <li
+      className={cn(
+        "w-fit rounded-xl border",
+        // One card needs no frame of its own: a border here would only box it twice.
+        single ? "border-transparent" : "border-border/60 bg-muted/30",
+      )}
+      style={{ ...laneSpan(lane, collapsed), padding: LANE_PADDING }}
+    >
+      {body}
+    </li>
+  );
+}
+
+function AgentCard(props: {
+  readonly node: AgentNode;
+  /** Shown in place of the model for a thread that started others. */
+  readonly summary: string | null;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+  readonly onOpenThread: () => void;
+  readonly children?: ReactNode;
+}) {
+  const gt = useGT();
+  const activityLabel = useActivityLabel();
+  const nodeTitle = useNodeTitle();
+  const relationLabel = useRelationLabel();
+  const { node } = props;
+  const detail =
+    props.summary ??
+    [relationLabel(node.edgeKind), node.subtitle].filter((part) => part !== null).join(" · ");
+  return (
+    <div
+      className={cn(
+        "absolute flex rounded-lg border bg-card transition-opacity",
+        NODE_CLASS[node.activity],
+        node.kind !== "thread" && "border-dashed",
+        node.dormant && !props.selected && "opacity-60",
+        props.selected && "ring-2 ring-primary",
+      )}
+      style={{ left: node.x, top: node.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
+    >
+      <button
+        type="button"
+        aria-pressed={props.selected}
+        onClick={props.onSelect}
+        onDoubleClick={props.onOpenThread}
+        className="flex min-w-0 flex-1 cursor-pointer flex-col justify-center gap-0.5 rounded-lg px-2.5 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <span className="flex w-full min-w-0 items-center gap-1.5">
+          <ActivityDot activity={node.activity} />
+          <NodeKindIcon node={node} />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground text-sm">
+            {nodeTitle(node)}
+          </span>
+          {node.activity === "idle" ? (
+            <span className="sr-only">{activityLabel(node.activity)}</span>
+          ) : (
+            <span className="shrink-0 text-muted-foreground text-xs">
+              {activityLabel(node.activity)}
+            </span>
+          )}
+        </span>
+        <span className="flex w-full min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
+          <span className="min-w-0 flex-1 truncate">{detail}</span>
+          {node.runningSubagents > 0 && props.summary === null ? (
+            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 text-primary tabular-nums">
+              {gt`${{ count: node.runningSubagents }} sub`}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      {props.children}
+    </div>
+  );
+}

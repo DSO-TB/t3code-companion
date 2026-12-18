@@ -1,0 +1,90 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import appCss from "~/index.css?inline";
+import { render } from "../../../test/render";
+import { AgentsPanel } from "./AgentsPanel";
+import { buildAgentGraph } from "./agentGraph.logic";
+
+function shell(id: string, title: string, parent: string | null = null, status = "completed") {
+  return {
+    environmentId: "env-1",
+    id,
+    projectId: "project-1",
+    title,
+    modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
+    branch: null,
+    worktreePath: null,
+    lineage: {
+      parentThreadId: parent,
+      relationshipToParent: parent === null ? null : "subagent",
+      rootThreadId: parent ?? id,
+    },
+    forkedFrom: null,
+    delegatedFrom: null,
+    workflowRun: null,
+    runtime: { status },
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    updatedAt: "2026-12-17T11:00:00.000Z",
+  } as unknown as EnvironmentThreadShell;
+}
+
+const graph = buildAgentGraph({
+  shells: [
+    shell("checkout", "Rework the checkout flow"),
+    shell("cart", "Build the cart page", "checkout", "running"),
+    shell("docs", "Update the docs"),
+  ],
+  projectId: "project-1",
+  scope: "all",
+  now: 0,
+});
+
+function panel(onSelect: (key: string) => void = () => {}) {
+  return (
+    <AgentsPanel
+      graph={graph}
+      scope="all"
+      onScopeChange={() => {}}
+      selected={null}
+      onSelect={onSelect}
+      onOpenThread={() => {}}
+    />
+  );
+}
+
+describe("the agents panel", () => {
+  it("keeps the agents a thread started inside that thread's own block", async () => {
+    await using screen = await render(panel());
+    const blocks = screen.getByRole("listitem");
+    expect(blocks.elements()).toHaveLength(2);
+    const block = blocks.nth(0);
+    await expect.element(block.getByText("Rework the checkout flow")).toBeVisible();
+    await expect.element(block.getByText("Build the cart page")).toBeVisible();
+    await expect.element(block.getByText("2 agents · 1 working")).toBeVisible();
+    expect(block.getByText("Update the docs").query()).toBeNull();
+  });
+
+  it("selects the agent that was clicked", async () => {
+    const onSelect = vi.fn();
+    await using screen = await render(panel(onSelect));
+    await screen.getByRole("button", { name: /Build the cart page/ }).click();
+    expect(onSelect).toHaveBeenCalledWith("t:env-1:cart");
+  });
+
+  it("folds a thread's agents into its card", async () => {
+    // Cards are placed by the stylesheet; without it they stack and cover each other's buttons.
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await using screen = await render(panel());
+    await screen.getByRole("button", { name: "Hide the agents it started" }).click();
+    expect(screen.getByText("Build the cart page").query()).toBeNull();
+    await expect.element(screen.getByText("2 agents · 1 working")).toBeVisible();
+  });
+});

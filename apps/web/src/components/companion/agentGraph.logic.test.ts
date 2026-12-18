@@ -2,10 +2,13 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  NODE_HEIGHT,
+  NODE_WIDTH,
   agentActivity,
   agentWorkspaceRoot,
+  type AgentGraph,
   buildAgentGraph,
-  lastVisitedProjectId,
+  lastVisitedThread,
   resolveCompanionProject,
 } from "./agentGraph.logic";
 
@@ -49,6 +52,9 @@ function child(id: string, parent: string, relationship: "subagent" | "fork" | n
   });
 }
 
+const nodesOf = (graph: AgentGraph) => graph.lanes.flatMap((lane) => lane.nodes);
+const edgesOf = (graph: AgentGraph) => graph.lanes.flatMap((lane) => lane.edges);
+
 const running = { runtime: { status: "running" } };
 
 describe("agent activity", () => {
@@ -66,7 +72,7 @@ describe("agent activity", () => {
   });
 });
 
-describe("the agent map", () => {
+describe("the agent graph", () => {
   it("draws subagents to the right of their parent with typed edges", () => {
     const graph = buildAgentGraph({
       shells: [
@@ -78,12 +84,16 @@ describe("the agent map", () => {
       scope: "all",
       now: NOW,
     });
-    const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
+    const byKey = new Map(nodesOf(graph).map((node) => [node.key, node]));
     const root = byKey.get("t:env-1:root")!;
     const sub = byKey.get("t:env-1:sub")!;
     expect(sub.depth).toBe(1);
     expect(sub.x).toBeGreaterThan(root.x);
-    expect(graph.edges.map((edge) => [edge.kind, edge.live]).toSorted()).toEqual([
+    expect(
+      edgesOf(graph)
+        .map((edge) => [edge.kind, edge.live])
+        .toSorted(),
+    ).toEqual([
       ["fork", false],
       ["subagent", true],
     ]);
@@ -104,7 +114,11 @@ describe("the agent map", () => {
       scope: "all",
       now: NOW,
     });
-    expect(graph.nodes.map((node) => node.title).toSorted()).toEqual(["elsewhere", "mine"]);
+    expect(
+      nodesOf(graph)
+        .map((node) => node.title)
+        .toSorted(),
+    ).toEqual(["elsewhere", "mine"]);
   });
 
   it("groups workflow steps under one run node that is as busy as its busiest step", () => {
@@ -118,10 +132,10 @@ describe("the agent map", () => {
       scope: "all",
       now: NOW,
     });
-    const run = graph.nodes.find((node) => node.kind === "workflow")!;
+    const run = nodesOf(graph).find((node) => node.kind === "workflow")!;
     expect(run.title).toBe("Ship it");
     expect(run.activity).toBe("working");
-    expect(graph.edges.every((edge) => edge.from === run.key && edge.kind === "workflow")).toBe(
+    expect(edgesOf(graph).every((edge) => edge.from === run.key && edge.kind === "workflow")).toBe(
       true,
     );
     // Workflow nodes are not threads, so they stay out of the counts.
@@ -139,9 +153,9 @@ describe("the agent map", () => {
       scope: "all",
       now: NOW,
     });
-    const remote = graph.nodes.find((node) => node.kind === "remote")!;
+    const remote = nodesOf(graph).find((node) => node.kind === "remote")!;
     expect(remote.title).toBe("Boss thread");
-    expect(graph.edges[0]!.kind).toBe("delegated");
+    expect(edgesOf(graph)[0]!.kind).toBe("delegated");
   });
 
   it("scopes to active trees, then to the last day", () => {
@@ -154,8 +168,7 @@ describe("the agent map", () => {
     ];
     const titles = (scope: "active" | "recent" | "all") =>
       buildAgentGraph({ shells, projectId: null, scope, now: NOW })
-        .nodes.filter((node) => node.depth === 0)
-        .map((node) => node.title)
+        .lanes.map((lane) => lane.root.title)
         .toSorted();
     expect(titles("active")).toEqual(["busy", "old-parent"]);
     expect(titles("recent")).toEqual(["busy", "old-parent", "today"]);
@@ -169,7 +182,7 @@ describe("the agent map", () => {
       scope: "all",
       now: NOW,
     });
-    expect(graph.nodes).toHaveLength(2);
+    expect(nodesOf(graph)).toHaveLength(2);
   });
 });
 
@@ -186,39 +199,40 @@ describe("lanes", () => {
       scope: "all",
       now: NOW,
     });
-    expect(graph.lanes.map((lane) => [lane.root.title, lane.index, lane.agentCount])).toEqual([
-      ["alpha", 1, 3],
-      ["beta", 2, 1],
+    expect(
+      graph.lanes.map((lane) => [lane.root.title, lane.nodes.length, lane.agentCount]),
+    ).toEqual([
+      ["alpha", 3, 3],
+      ["beta", 1, 1],
     ]);
     expect(graph.lanes[0]!.counts.working).toBe(1);
-    // Lanes stack without overlapping, and every node sits inside its own lane.
-    const [first, second] = graph.lanes;
-    expect(first!.y + first!.height).toBeLessThan(second!.y);
-    for (const node of graph.nodes) {
-      const lane = graph.lanes.find((candidate) => candidate.key === node.laneKey)!;
-      expect(node.y).toBeGreaterThan(lane.y);
-      expect(node.y).toBeLessThan(lane.y + lane.height);
-    }
+    expect(graph.lanes[0]!.nodes.map((node) => node.edgeKind)).toEqual([
+      null,
+      "subagent",
+      "subagent",
+    ]);
   });
 
-  it("nests the outline the same way, recording how each agent joined", () => {
+  it("keeps the thread on the top row and gives every agent a place of its own", () => {
     const graph = buildAgentGraph({
       shells: [
         shell("alpha"),
-        child("alpha-sub", "alpha", "subagent"),
-        child("alpha-fork", "alpha", "fork"),
+        child("one", "alpha", "subagent"),
+        child("two", "alpha", "subagent"),
+        child("two-a", "two", "subagent"),
+        child("two-b", "two", "subagent"),
       ],
       projectId: "project-1",
       scope: "all",
       now: NOW,
     });
-    expect(graph.trees).toHaveLength(1);
-    const [tree] = graph.trees;
-    expect(tree!.node.edgeKind).toBeNull();
-    expect(tree!.children.map((entry) => entry.node.edgeKind).toSorted()).toEqual([
-      "fork",
-      "subagent",
-    ]);
+    const lane = graph.lanes[0]!;
+    expect([lane.root.x, lane.root.y]).toEqual([0, 0]);
+    expect(new Set(lane.nodes.map((node) => `${node.x},${node.y}`)).size).toBe(lane.nodes.length);
+    for (const node of lane.nodes) {
+      expect(node.x + NODE_WIDTH).toBeLessThanOrEqual(lane.width);
+      expect(node.y + NODE_HEIGHT).toBeLessThanOrEqual(lane.height);
+    }
   });
 });
 
@@ -275,23 +289,22 @@ describe("the companion's project", () => {
     ).toBe("p1");
   });
 
-  it("reads the last visited project from the visited watermark", () => {
+  it("follows the thread opened last, not one that worked in the background since", () => {
+    const visited = (id: string, updatedAt: string, lastVisitedAt: string | null) =>
+      shell(id, { updatedAt, lastVisitedAt });
     expect(
-      lastVisitedProjectId([
-        {
-          projectId: "p1",
-          archivedAt: null,
-          updatedAt: "2026-12-17T11:00:00Z",
-          lastVisitedAt: "2026-12-17T08:00:00Z",
-        },
-        {
-          projectId: "p2",
-          archivedAt: null,
-          updatedAt: "2026-12-17T07:00:00Z",
-          lastVisitedAt: "2026-12-17T09:00:00Z",
-        },
-      ] as unknown as Parameters<typeof lastVisitedProjectId>[0]),
-    ).toBe("p2");
+      lastVisitedThread([
+        visited("a", "2026-12-17T11:00:00Z", "2026-12-17T08:00:00Z"),
+        visited("b", "2026-12-17T07:00:00Z", "2026-12-17T09:00:00Z"),
+        visited("background", "2026-12-17T11:59:00Z", null),
+      ])?.id,
+    ).toBe("b");
+    expect(
+      lastVisitedThread([
+        visited("older", "2026-12-17T07:00:00Z", null),
+        visited("newer", "2026-12-17T08:00:00Z", null),
+      ])?.id,
+    ).toBe("newer");
   });
 
   it("opens an agent's files in its worktree when it has one", () => {

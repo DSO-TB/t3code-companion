@@ -6,21 +6,25 @@ tag matching the installed desktop app (currently `v0.1.16`).
 
 ## The Companion
 
-One view, per project, in three parts:
+One view, per project, laid out as an editor:
 
-- **Threads** (left): every top-level thread in the project, numbered, with the agents it started
-  nested under it: subagents, forks, delegated tasks and workflow steps, each tagged with how it
-  joined. Each thread shows a summary such as "4 agents · 1 working · 1 needs you".
-- **Map** (top right): the same threads as lanes. Lane numbers match the list, so it is plain which
-  agent belongs to which thread. Edges show how agents relate (subagent violet, fork blue,
-  delegated amber and dashed, workflow green); an edge into a working agent animates.
-- **Code** (bottom right): T3's own file browser and editor, opened on the selected agent's
-  worktree (or the project root when it has none). Selecting a passage and commenting sends it
-  to that agent's composer.
+- **Files** (left): T3's file tree, for the selected agent's worktree, or the project's own
+  checkout when it has none.
+- **Code** (middle): the open file in T3's editor. Selecting a passage and commenting sends it to
+  that agent's composer. The file is read again as the agent edits it. Each checkout keeps its own
+  open file, so going back to an agent goes back to its file.
+- **Agents** (bottom): every agent in the project. Each top-level thread is a block holding the
+  agents it started, joined by lines and tagged with how they joined: subagent (violet), fork
+  (blue), delegated (amber, dashed) or workflow step (green). A line into a working agent moves.
+  The arrow on a thread's card folds its agents away.
+
+Clicking an agent shows the checkout it works in; double-clicking opens its thread. Until one is
+picked, the code is that of the thread opened last.
 
 Status comes from the server's thread shells: needs you, working, waiting, failed, idle. Settled
-and archived threads are dimmed. **Active / Today / All** picks which threads show;
-**Split / Map / Code** picks the layout.
+and archived threads are dimmed. **Active / Today / All** picks which threads show. **Files** and
+**Agents** in the header hide those panels. Both can be resized by dragging their edge;
+double-clicking the agents panel's edge sizes it to fit again.
 
 ### Opening it
 
@@ -29,7 +33,7 @@ and archived threads are dimmed. **Active / Today / All** picks which threads sh
   T3's main window; picking another project holds until the main window changes project.
 - **Open with T3** (in the window) opens the companion window every time T3 starts.
 
-Code: `apps/web/src/components/companion/`. Layout, lanes and project-following are pure and
+Code: `apps/web/src/components/companion/`. Layout and project-following are pure and
 tested in `agentGraph.logic.test.ts`. The window reuses T3's thread pop-out machinery
 (`threadPopoutStore.ts`), so it shares the main window's connection rather than opening another.
 
