@@ -22419,5 +22419,21 @@
   "7680010915c09dff": "Panels to show",
   "f8c66782aef624ca": "No project open",
   "5254f644e683edf4": "Pick a project above to see its files and agents.",
-  "452d68e08e314d9c": "This folder has no files yet."
+  "452d68e08e314d9c": "This folder has no files yet.",
+  "93804902b9886539": ["Could not read the changes. ", ["error"]],
+  "5d1a8f2db2f99cdb": [["count"], " more in the diff"],
+  "0c0011ee351f6782": "By turn",
+  "9b8416cab497912d": "Hide files",
+  "bc5e609e39863e3a": "Show files",
+  "15b6b31e1bad4bbe": "1 file",
+  "77160d499a814870": [["count"], " files"],
+  "5a708c8019a8ea99": "Loading changes…",
+  "ef246c52a8c4fe16": "Everything is committed.",
+  "54e126aa6f463e1d": ["Everything since ", { "i": 1, "v": "v" }],
+  "76abc048e55cab15": "This folder is not a git repository, so only turns are listed.",
+  "7a106af9baf1870f": "This agent has not changed any files yet.",
+  "103130cf8abe83b1": "How to show the file",
+  "be53fcb88a74fd09": "Edit",
+  "b195891346f838bb": "What to list",
+  "75605e5ed308a115": "Edits save as you type"
 }

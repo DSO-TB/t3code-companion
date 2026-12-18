@@ -27,7 +27,7 @@ import {
 } from "./agentGraph.logic";
 import { AgentsPanel } from "./AgentsPanel";
 import { BottomDock } from "./BottomDock";
-import { CodeWorkspace } from "./CodeWorkspace";
+import { CodeWorkspace, type WorkspaceMode } from "./CodeWorkspace";
 import {
   companionWindowSupported,
   openCompanionWindow,
@@ -58,6 +58,7 @@ export function CompanionView(props: {
   );
   const [scope, setScope] = useState<AgentGraphScope>("recent");
   const [panes, setPanes] = useState<CompanionPanes>({ files: true, code: true, agents: true });
+  const [mode, setMode] = useState<WorkspaceMode>({ side: "files", main: "edit" });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // The open file of each checkout, so going back to an agent goes back to its file.
   const [openPaths, setOpenPaths] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -214,6 +215,8 @@ export function CompanionView(props: {
               : null
           }
           checkoutActivity={checkoutActivity}
+          mode={mode}
+          onModeChange={setMode}
           showTree={panes.files}
           openPath={openPaths.get(checkoutKey) ?? null}
           onOpenPath={(path) => setOpenPaths((current) => new Map(current).set(checkoutKey, path))}

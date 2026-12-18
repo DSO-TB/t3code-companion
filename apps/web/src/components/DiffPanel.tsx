@@ -280,6 +280,10 @@ interface DiffPanelProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   visible: boolean;
+  /** A file to scroll to in a Git scope, named from the repository's root; a turn names its own. */
+  revealFile?: { readonly path: string; readonly requestId: number } | null;
+  /** Opens a file of the thread's folder in the host, in place of the chat's right panel. */
+  onOpenFile?: ((workspacePath: string) => void) | undefined;
 }
 
 export default function DiffPanel({
@@ -288,6 +292,8 @@ export default function DiffPanel({
   composerDraftTarget,
   workspaceMutationId,
   visible,
+  revealFile = null,
+  onOpenFile,
 }: DiffPanelProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -535,9 +541,14 @@ export default function DiffPanel({
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
       : null;
-  const selectedFilePath = diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null;
+  const selectedFilePath =
+    diffSelection.kind === "turn"
+      ? (diffSelection.filePath ?? null)
+      : isGitSelection
+        ? (revealFile?.path ?? null)
+        : null;
   const selectedFileRevealRequestId =
-    diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0;
+    diffSelection.kind === "turn" ? diffSelection.revealRequestId : (revealFile?.requestId ?? 0);
   const selectedTurn =
     selectedRunId === null
       ? undefined
@@ -1182,6 +1193,15 @@ export default function DiffPanel({
   };
   const openDiffFile = (filePath: string) => {
     const repositoryFile = repositoryFileTarget(filePath);
+    if (onOpenFile !== undefined && repositoryFile?.threadPath !== null) {
+      const workspacePath = resolveDiffPathForWorkspace({
+        filePath: repositoryFile?.threadPath ?? filePath,
+        workspaceRoot: activeCwd,
+        repositoryRoot: repositoryFile ? undefined : diffPathRepositoryRoot,
+      });
+      if (workspacePath !== null) onOpenFile(workspacePath);
+      return;
+    }
     openDiffFilePrimaryAction({
       // The file viewer reads below the thread's folder; a repository outside it opens in the editor.
       threadRef: repositoryFile?.threadPath === null ? null : panelThreadRef,

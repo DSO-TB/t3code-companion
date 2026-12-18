@@ -8,11 +8,19 @@ tag matching the installed desktop app (currently `v0.1.16`).
 
 One view, per project, laid out as an editor:
 
-- **Files** (left): T3's file tree, for the selected agent's worktree, or the project's own
-  checkout when it has none.
-- **Code** (middle): the open file in T3's editor. Selecting a passage and commenting sends it to
-  that agent's composer. The file is read again as the agent edits it. Each checkout keeps its own
-  open file, so going back to an agent goes back to its file.
+- **Files / Changes** (left), for the selected agent's worktree, or the project's own checkout when
+  it has none:
+  - _Files_ is T3's file tree.
+  - _Changes_ lists uncommitted files with their added and removed lines, the branch as a whole,
+    and the selected agent's work turn by turn, each turn named by the prompt that started it. A
+    turn covers everything that changed in the checkout while it ran, so agents sharing one can
+    show in each other's turns.
+- **Code** (middle), the open file, switched between:
+  - _Edit_: T3's editor. Edits save as you type. Selecting a passage and commenting sends it to that
+    agent's composer. The file is read again as the agent edits it, and each checkout keeps its own
+    open file.
+  - _Diff_: T3's diff viewer, with its own menu of scopes. Clicking a file's name edits it. The
+    scope is shared with the thread's Changes panel in T3.
 - **Agents** (bottom): every agent in the project. Each top-level thread is a block holding the
   agents it started, joined by lines and tagged with how they joined: subagent (violet), fork
   (blue), delegated (amber, dashed) or workflow step (green). A line into a working agent moves.
@@ -53,8 +61,7 @@ Then in T3 Code: **View → Use Custom Frontend…**, paste or browse to `apps/w
 ## Roadmap
 
 1. Live file activity: highlight the files each agent is reading or editing, from its tool calls.
-2. Changes view: each agent's diff against its base, beside the file browser.
-3. Timeline: a strip per agent showing when it worked, waited, and finished.
+2. Timeline: a strip per agent showing when it worked, waited, and finished.
 
 ## Staying current
 

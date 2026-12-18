@@ -1,22 +1,44 @@
 import { useAtomValue } from "@effect/atom-react";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { deriveWorkspaceMutationId } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { FolderGit2Icon } from "lucide-react";
 import { type CSSProperties, Suspense, lazy, useState } from "react";
 
+import { resolveDiffPathForWorkspace } from "../../diffFileActions";
+import { useDiffPanelStore } from "../../diffPanelStore";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResizableWidth";
 import { useQuietThreadVisibleTurnItems, useThreadCheckpointSummaries } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { vcsEnvironment } from "../../state/vcs";
 import { FileSurfaceLoading } from "../files/fileSurfaceChrome";
 import { RightPanelResizeHandle } from "../preview/RightPanelResizeHandle";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { type ChangeSource, ChangesPane } from "./ChangesPane";
+import { turnBreakdowns } from "./changes.logic";
 
+const DiffPanel = lazy(() => import("../DiffPanel"));
 const FileBrowserPanel = lazy(() => import("../files/FileBrowserPanel"));
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 
 const TREE_MIN_WIDTH = 180;
 const TREE_MAX_WIDTH = 560;
+
+/** What the left and middle of the workspace show; kept while the user moves between agents. */
+export interface WorkspaceMode {
+  readonly side: "files" | "changes";
+  readonly main: "edit" | "diff";
+}
+
+interface DiffFocus {
+  readonly source: ChangeSource;
+  /** From the repository's root; null shows the diff from its top. */
+  readonly path: string | null;
+  readonly requestId: number;
+}
 
 interface TreeSelection {
   /** What the tree highlights: the open file, or a folder picked in the breadcrumbs. */
@@ -25,7 +47,8 @@ interface TreeSelection {
 }
 
 /**
- * One checkout as an editor shows it: T3's file tree on the left and its file editor beside it.
+ * One checkout as an editor shows it: T3's file tree or the list of changes on the left, and the
+ * file beside it, to edit or as a diff.
  * Comments on a selection go to the composer of the thread it is opened for.
  */
 export function CodeWorkspace(props: {
@@ -42,9 +65,11 @@ export function CodeWorkspace(props: {
   readonly showTree: boolean;
   readonly openPath: string | null;
   readonly onOpenPath: (relativePath: string) => void;
+  readonly mode: WorkspaceMode;
+  readonly onModeChange: (mode: WorkspaceMode) => void;
 }) {
   const gt = useGT();
-  const { threadRef } = props;
+  const { threadRef, mode, onModeChange } = props;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const availableEditors =
     useAtomValue(serverEnvironment.configValueAtom(props.environmentId))?.availableEditors ?? [];
@@ -54,6 +79,22 @@ export function CodeWorkspace(props: {
   const revision = `${deriveWorkspaceMutationId(turnItems, checkpoints.at(-1)?.completedAt ?? null) ?? ""}\u0000${props.checkoutActivity}`;
   const [selection, setSelection] = useState<TreeSelection>({ path: props.openPath, revealId: 0 });
   const [pendingPaths, setPendingPaths] = useState<ReadonlySet<string>>(() => new Set());
+  const [focus, setFocus] = useState<DiffFocus>({
+    source: { kind: "uncommitted" },
+    path: null,
+    requestId: 0,
+  });
+  const statusAtom = vcsEnvironment.status({
+    environmentId: props.environmentId,
+    input: { cwd: props.cwd },
+  });
+  const statusQuery = useEnvironmentQuery(revisionedQuery(statusAtom, revision));
+  const status = statusQuery.data;
+  const turns = turnBreakdowns(checkpoints, turnItems);
+  const repositoryRoot = status?.workingTree.rootPath;
+  const changedCount = status?.workingTree.fileCount ?? status?.workingTree.files.length ?? 0;
+  const workspacePathOf = (path: string) =>
+    resolveDiffPathForWorkspace({ filePath: path, workspaceRoot: props.cwd, repositoryRoot });
   const tree = useResizableWidth({
     storageKey: "t3code.companion.treeWidth",
     defaultWidth: 264,
@@ -66,10 +107,38 @@ export function CodeWorkspace(props: {
     props.onOpenPath(relativePath);
     setSelection((current) => ({ path: relativePath, revealId: current.revealId + 1 }));
   };
+  const editFile = (relativePath: string) => {
+    openFile(relativePath);
+    onModeChange({ ...mode, main: "edit" });
+  };
+  const showChange = (source: ChangeSource, path: string | null) => {
+    if (threadRef === null) return;
+    const store = useDiffPanelStore.getState();
+    if (source.kind === "turn") store.selectTurn(threadRef, source.runId, path ?? undefined);
+    else store.selectGitScope(threadRef, source.kind === "branch" ? "branch" : "unstaged");
+    setFocus((current) => ({ source, path, requestId: current.requestId + 1 }));
+    // The same file is then a click away in the editor.
+    const workspacePath = path === null ? null : workspacePathOf(path);
+    if (workspacePath !== null) openFile(workspacePath);
+    onModeChange({ ...mode, main: "diff" });
+  };
+  const showMain = (main: WorkspaceMode["main"]) => {
+    if (main === "edit") {
+      onModeChange({ ...mode, main });
+      return;
+    }
+    // From the editor, the diff opens on the same file when it has uncommitted changes.
+    const changed = status?.workingTree.files.find(
+      (file) => workspacePathOf(file.path) === props.openPath,
+    );
+    if (changed !== undefined) showChange({ kind: "uncommitted" }, changed.path);
+    else showChange(focus.source, null);
+  };
+  const saving = props.openPath !== null && pendingPaths.has(props.openPath);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-muted-foreground text-xs">
+      <header className="flex h-10 shrink-0 items-center gap-2 border-b px-3 text-muted-foreground text-xs">
         <FolderGit2Icon className="size-3.5 shrink-0" />
         <span className="max-w-1/2 shrink-0 truncate">
           {props.worktreeOf !== null ? (
@@ -83,7 +152,23 @@ export function CodeWorkspace(props: {
             <T>Project files</T>
           )}
         </span>
-        <span className="min-w-0 truncate font-mono opacity-80">{props.cwd}</span>
+        <span className="min-w-0 flex-1 truncate font-mono opacity-80">{props.cwd}</span>
+        {mode.main === "edit" && props.openPath !== null ? (
+          <span role="status" className="shrink-0">
+            {saving ? <T>Saving…</T> : <T>Edits save as you type</T>}
+          </span>
+        ) : null}
+        <ToggleGroup
+          aria-label={gt`How to show the file`}
+          value={[mode.main]}
+          onValueChange={(next) => {
+            const value = next[0];
+            if (value === "edit" || value === "diff") showMain(value);
+          }}
+        >
+          <Toggle value="edit">{gt`Edit`}</Toggle>
+          <Toggle value="diff" disabled={threadRef === null}>{gt`Diff`}</Toggle>
+        </ToggleGroup>
       </header>
       <div className="flex min-h-0 flex-1">
         {props.showTree ? (
@@ -97,17 +182,52 @@ export function CodeWorkspace(props: {
               } as CSSProperties
             }
           >
-            <Suspense fallback={<FileSurfaceLoading className="flex-1" />}>
-              <FileBrowserPanel
-                environmentId={props.environmentId}
-                cwd={props.cwd}
-                projectName={props.projectName}
-                selectedPath={selection.path}
-                selectedPathRevealId={selection.revealId}
-                onOpenFile={openFile}
-                workspaceMutationId={revision}
-              />
-            </Suspense>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="flex shrink-0 items-center border-b px-2 py-1">
+                <ToggleGroup
+                  aria-label={gt`What to list`}
+                  value={[mode.side]}
+                  onValueChange={(next) => {
+                    const value = next[0];
+                    if (value === "files" || value === "changes") {
+                      onModeChange({ ...mode, side: value });
+                    }
+                  }}
+                >
+                  <Toggle value="files">{gt`Files`}</Toggle>
+                  <Toggle value="changes">
+                    {gt`Changes`}
+                    {changedCount > 0 ? (
+                      <span className="rounded-full bg-primary/10 px-1.5 text-primary text-xs tabular-nums">
+                        {changedCount}
+                      </span>
+                    ) : null}
+                  </Toggle>
+                </ToggleGroup>
+              </div>
+              {mode.side === "changes" ? (
+                <ChangesPane
+                  status={status}
+                  error={statusQuery.error}
+                  turns={turns}
+                  source={focus.source}
+                  selectedPath={mode.main === "diff" ? focus.path : null}
+                  onSelect={showChange}
+                />
+              ) : (
+                <Suspense fallback={<FileSurfaceLoading className="flex-1" />}>
+                  <FileBrowserPanel
+                    environmentId={props.environmentId}
+                    cwd={props.cwd}
+                    projectName={props.projectName}
+                    selectedPath={selection.path}
+                    selectedPathRevealId={selection.revealId}
+                    onOpenFile={editFile}
+                    workspaceMutationId={revision}
+                  />
+                </Suspense>
+              )}
+            </div>
             <RightPanelResizeHandle
               handlers={tree.handlers}
               label={gt`Resize file explorer`}
@@ -125,7 +245,22 @@ export function CodeWorkspace(props: {
           </aside>
         ) : null}
         <div className="flex min-h-0 min-w-0 flex-1">
-          {threadRef !== null && props.openPath !== null ? (
+          {threadRef !== null && mode.main === "diff" ? (
+            <Suspense fallback={<FileSurfaceLoading className="flex-1" />}>
+              <DiffPanel
+                key={threadRef.threadId}
+                mode="embedded"
+                threadRef={threadRef}
+                composerDraftTarget={threadRef}
+                workspaceMutationId={revision}
+                visible
+                revealFile={
+                  focus.path === null ? null : { path: focus.path, requestId: focus.requestId }
+                }
+                onOpenFile={editFile}
+              />
+            </Suspense>
+          ) : threadRef !== null && props.openPath !== null ? (
             <Suspense fallback={<FileSurfaceLoading className="flex-1" />}>
               <FilePreviewPanel
                 externalExplorer

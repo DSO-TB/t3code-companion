@@ -336,6 +336,42 @@ it.each([
   expect(state.editorOpens).toEqual(surface === null ? [`${repository}/${path}`] : []);
 });
 
+// The companion lists changes beside the diff and has an editor of its own.
+it("opens a changed file in the host that asks for it, not in the chat's right panel", async () => {
+  using context = setup(null);
+  const path = "notes.txt";
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    kind: "working-tree" as const,
+    files: [{ path, previousPath: null, additions: 1, deletions: 0 }],
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged");
+  const onOpenFile = vi.fn();
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+          revealFile={{ path, requestId: 1 }}
+          onOpenFile={onOpenFile}
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByText(path, { exact: true }));
+  expect(onOpenFile).toHaveBeenCalledWith(path);
+  const { activeSurfaceId } = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    context.threadRef,
+  );
+  expect(activeSurfaceId).toBeNull();
+});
+
 // A repository the picker selects in a plain task folder has a status of its own.
 it.each([{ checkout: "the thread folder", repository: null }])(
   "rereads the Uncommitted list after the Git menu commits $checkout",
