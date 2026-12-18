@@ -24921,7 +24921,6 @@
   "0325345a208bc875": "Active",
   "cc61c0e08d01bcfe": "All",
   "2a506f90ee6a81da": "No agents to show",
-  "3ca908682bff2809": "This project has no threads yet.",
   "cff52c2a5965288e": "Nothing is running here. Show more with Today or All.",
   "acf61e222a12bbef": "Show all threads",
   "7ed48c757b60b70c": "Open companion",
@@ -24988,5 +24987,12 @@
   "49d29734497bc726": "● editing",
   "a36640102303a47f": "● reading",
   "cb3b5107a2e9fba1": "edited",
-  "8d306d5576642c26": ["Being edited by ", ["agents"]]
+  "8d306d5576642c26": ["Being edited by ", ["agents"]],
+  "54182e3ac0810b4a": "Groups",
+  "d42b3eb0b1b51d6a": ["Groups: ", ["count"], " hidden"],
+  "b7ef9085b0fcae63": "Not in a group",
+  "3968786e47ee0db0": "Hide all",
+  "f05e65df7ade9ef8": "Some groups are hidden, and nothing in the others matches.",
+  "738e240c9fd1c37d": "This project has no open threads. Settled threads are cleared from here.",
+  "a2d2fea577717a3d": "Show all groups"
 }

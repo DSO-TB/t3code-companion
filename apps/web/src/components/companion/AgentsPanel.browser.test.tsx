@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import appCss from "~/index.css?inline";
@@ -62,6 +63,7 @@ function panel(onSelect: (key: string) => void = () => {}) {
       activities={activities}
       scope="all"
       onScopeChange={() => {}}
+      onHideGroups={() => {}}
       selected={null}
       onSelect={onSelect}
       onOpenThread={() => {}}
@@ -103,5 +105,48 @@ describe("the agents panel", () => {
     await screen.getByRole("button", { name: "Hide the agents it started" }).click();
     expect(screen.getByText("Build the cart page").query()).toBeNull();
     await expect.element(screen.getByText("2 agents · 1 working")).toBeVisible();
+  });
+
+  it("hides and shows agents by group", async () => {
+    const grouped = (id: string, title: string, name: string) =>
+      ({ ...shell(id, title), group: { id: `g-${name}`, name } }) as EnvironmentThreadShell;
+    function Panel() {
+      const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+      return (
+        <AgentsPanel
+          graph={buildAgentGraph({
+            shells: [
+              grouped("cart", "Build the cart", "Cart"),
+              grouped("auth", "Fix login", "Auth"),
+            ],
+            projectId: "project-1",
+            scope: "all",
+            hiddenGroups: hidden,
+            now: 0,
+          })}
+          activities={new Map()}
+          scope="all"
+          onScopeChange={() => {}}
+          onHideGroups={(keys, hide) =>
+            setHidden((current) =>
+              hide
+                ? new Set([...current, ...keys])
+                : new Set([...current].filter((key) => !keys.includes(key))),
+            )
+          }
+          selected={null}
+          onSelect={() => {}}
+          onOpenThread={() => {}}
+        />
+      );
+    }
+    await using screen = await render(<Panel />);
+    await screen.getByRole("button", { name: "Groups" }).click();
+    await screen.getByRole("menuitem", { name: "Hide all" }).click();
+    await expect.element(screen.getByText("Build the cart")).not.toBeInTheDocument();
+    await screen.getByRole("menuitemcheckbox", { name: /Auth/ }).click();
+    await expect.element(screen.getByText("Fix login")).toBeInTheDocument();
+    expect(screen.getByText("Build the cart").query()).toBeNull();
+    await expect.element(screen.getByText("Groups: 1 hidden")).toBeInTheDocument();
   });
 });

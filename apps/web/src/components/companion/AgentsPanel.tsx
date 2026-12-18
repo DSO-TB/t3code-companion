@@ -4,6 +4,7 @@ import {
   ChevronRightIcon,
   GitForkIcon,
   GlobeIcon,
+  LayersIcon,
   PictureInPicture2Icon,
   WorkflowIcon,
 } from "lucide-react";
@@ -15,12 +16,21 @@ import { popOutThread } from "../../threadPopoutActions";
 import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { Button } from "../ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   type AgentActivity,
   type AgentEdgeKind,
   type AgentGraph,
   type AgentGraphScope,
+  type AgentGroup,
   type AgentLane,
   type AgentNode,
   COLUMN_GAP,
@@ -177,6 +187,62 @@ function NodeKindIcon(props: { readonly node: AgentNode }) {
   return <BotIcon className={className} />;
 }
 
+/** T3's thread groups, each ticked while its agents show. */
+function GroupsMenu(props: {
+  readonly groups: ReadonlyArray<AgentGroup>;
+  readonly onHide: (keys: ReadonlyArray<string>, hidden: boolean) => void;
+}) {
+  const gt = useGT();
+  const activityLabel = useActivityLabel();
+  const { groups } = props;
+  const keys = groups.map((group) => group.key);
+  const hiddenCount = groups.filter((group) => group.hidden).length;
+  return (
+    <Menu>
+      <MenuTrigger render={<Button size="sm" variant="outline" />}>
+        <LayersIcon />
+        {hiddenCount === 0 ? gt`Groups` : gt`Groups: ${{ count: hiddenCount }} hidden`}
+      </MenuTrigger>
+      <MenuPopup align="end">
+        {groups.map((group) => (
+          <MenuCheckboxItem
+            key={group.key}
+            checked={!group.hidden}
+            onCheckedChange={(checked) => props.onHide([group.key], !checked)}
+          >
+            <span className="flex min-w-0 max-w-64 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate">{group.name ?? gt`Not in a group`}</span>
+              {group.activity === "idle" ? null : (
+                <>
+                  <ActivityDot activity={group.activity} />
+                  <span className="sr-only">{activityLabel(group.activity)}</span>
+                </>
+              )}
+              <span className="text-muted-foreground text-xs tabular-nums">{group.agentCount}</span>
+            </span>
+          </MenuCheckboxItem>
+        ))}
+        <MenuSeparator />
+        {/* Both stay open: hiding all is the way to then tick just one. */}
+        <MenuItem
+          closeOnClick={false}
+          disabled={hiddenCount === 0}
+          onClick={() => props.onHide(keys, false)}
+        >
+          <T>Show all</T>
+        </MenuItem>
+        <MenuItem
+          closeOnClick={false}
+          disabled={hiddenCount === groups.length}
+          onClick={() => props.onHide(keys, true)}
+        >
+          <T>Hide all</T>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 /**
  * Every agent in the project, in one panel. Each top-level thread is a block holding the agents it
  * started, joined by lines; a thread that started none is a single card.
@@ -187,6 +253,8 @@ export function AgentsPanel(props: {
   readonly activities: ReadonlyMap<string, LiveActivity>;
   readonly scope: AgentGraphScope;
   readonly onScopeChange: (scope: AgentGraphScope) => void;
+  /** Hides groups, or shows them again, by key. */
+  readonly onHideGroups: (keys: ReadonlyArray<string>, hidden: boolean) => void;
   readonly selected: AgentNode | null;
   readonly onSelect: (key: string) => void;
   readonly onOpenThread: (node: AgentNode) => void;
@@ -195,6 +263,7 @@ export function AgentsPanel(props: {
   const activityLabel = useActivityLabel();
   const { graph, scope, selected } = props;
   const selectedShell = selected?.shell ?? null;
+  const hiddenGroups = graph.groups.filter((group) => group.hidden).map((group) => group.key);
 
   return (
     <section aria-label={gt`Agents`} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -238,6 +307,9 @@ export function AgentsPanel(props: {
               ) : null}
             </>
           ) : null}
+          {graph.groups.length > 0 ? (
+            <GroupsMenu groups={graph.groups} onHide={props.onHideGroups} />
+          ) : null}
           <ToggleGroup
             aria-label={gt`Which threads to show`}
             value={[scope]}
@@ -261,14 +333,26 @@ export function AgentsPanel(props: {
               <T>No agents to show</T>
             </EmptyTitle>
             <EmptyDescription>
-              {scope === "all" ? (
-                <T>This project has no threads yet.</T>
+              {hiddenGroups.length > 0 ? (
+                <T>Some groups are hidden, and nothing in the others matches.</T>
+              ) : scope === "all" ? (
+                <T>This project has no open threads. Settled threads are cleared from here.</T>
               ) : (
                 <T>Nothing is running here. Show more with Today or All.</T>
               )}
             </EmptyDescription>
           </EmptyHeader>
-          {scope !== "all" ? (
+          {hiddenGroups.length > 0 ? (
+            <EmptyContent>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => props.onHideGroups(hiddenGroups, false)}
+              >
+                <T>Show all groups</T>
+              </Button>
+            </EmptyContent>
+          ) : scope !== "all" ? (
             <EmptyContent>
               <Button variant="outline" size="sm" onClick={() => props.onScopeChange("all")}>
                 <T>Show all threads</T>

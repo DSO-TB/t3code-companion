@@ -40,8 +40,12 @@ An agent that reads files through shell commands shows the command, not the file
 Clicking an agent shows the checkout it works in; double-clicking opens its thread. Until one is
 picked, the code is that of the thread opened last.
 
-Status comes from the server's thread shells: needs you, working, waiting, failed, idle. Settled
-and archived threads are dimmed. **Active / Today / All** picks which threads show. **Files**,
+Settling or archiving a thread clears it and its subagents from the panel, unless one of them is
+still working or needs you; then it stays, dimmed, until that is over. With T3's thread groups on
+(Settings → Labs) and in use, **Groups** shows and hides agents by group. Subagents go with their
+thread. The choice is remembered, and a new group starts out shown.
+
+Status comes from the server's thread shells: needs you, working, waiting, failed, idle. **Active / Today / All** picks which threads show. **Files**,
 **Code** and **Agents** in the header show and hide each panel: turn Code off to see only agents.
 Files and Agents can be resized by dragging their edge;
 double-clicking the agents panel's edge sizes it to fit again.

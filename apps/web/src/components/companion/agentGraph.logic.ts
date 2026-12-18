@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { isListedThreadLineage } from "@t3tools/contracts";
 
 /**
  * A project's agents, grouped by the top-level thread that started them. Each top-level thread is
@@ -24,7 +25,7 @@ export interface AgentNode {
   /** Empty when the source has none; the view supplies a label by kind. */
   readonly title: string;
   readonly activity: AgentActivity;
-  /** Settled or archived: drawn dimmed. */
+  /** Settled or archived, and kept only because it or an agent it started is still busy. */
   readonly dormant: boolean;
   readonly shell: EnvironmentThreadShell | null;
   readonly subtitle: string | null;
@@ -61,8 +62,23 @@ export interface AgentLane {
   readonly counts: Readonly<Record<AgentActivity, number>>;
 }
 
+/** One of T3's thread groups, or the threads that are in none. */
+export interface AgentGroup {
+  /** The group's id, or `ungroupedKey` for the threads in none. */
+  readonly key: string;
+  /** Null for the threads in no group. */
+  readonly name: string | null;
+  readonly hidden: boolean;
+  /** Its threads that are not settled, and the subagents they started. */
+  readonly agentCount: number;
+  /** The most pressing activity of those agents. */
+  readonly activity: AgentActivity;
+}
+
 export interface AgentGraph {
   readonly lanes: ReadonlyArray<AgentLane>;
+  /** Every group in the project, hidden ones too; empty when no thread is in a group. */
+  readonly groups: ReadonlyArray<AgentGroup>;
   readonly counts: Readonly<Record<AgentActivity, number>>;
 }
 
@@ -102,10 +118,14 @@ export function agentActivity(
   return "idle";
 }
 
+/** Settled as the sidebar reads it, or archived. */
 function isDormant(shell: EnvironmentThreadShell): boolean {
-  if (shell.archivedAt !== null) return true;
-  if (shell.settledOverride === "active") return false;
-  return shell.settledOverride === "settled" || shell.settledAt !== null;
+  return shell.archivedAt !== null || shell.settledOverride === "settled";
+}
+
+/** Names a project's threads that are in no group. A group's id never holds a colon. */
+export function ungroupedKey(projectId: string | null): string {
+  return `ungrouped:${projectId ?? ""}`;
 }
 
 /** The thread that started this one, as the sidebar reads it: a run fork names its source. */
@@ -176,6 +196,8 @@ interface Draft {
   updatedAt: string;
   parentKey: string | null;
   edgeKind: AgentEdgeKind;
+  /** Not one of the project's own threads: kept for what it started there. */
+  foreign: boolean;
   children: Draft[];
   /** Best activity rank in this subtree, so busy trees sort first. */
   subtreeRank: number;
@@ -201,17 +223,103 @@ function placeholderDraft(key: string, kind: "workflow" | "remote", title: strin
     updatedAt: at,
     parentKey: null,
     edgeKind: "child",
+    foreign: true,
     children: [],
     subtreeRank: ACTIVITY_RANK.idle,
     subtreeUpdatedAt: at,
   } satisfies Draft;
 }
 
+/** Subagents and the like have no row in the sidebar: they are settled and grouped with their thread. */
+function followsParent(draft: Draft, parent: Draft | null): boolean {
+  return (
+    parent?.kind === "thread" &&
+    draft.shell !== null &&
+    draft.edgeKind !== "fork" &&
+    !isListedThreadLineage(draft.shell.lineage)
+  );
+}
+
+/** A thread and the agents that follow it. */
+function familyOf(draft: Draft): Draft[] {
+  return [
+    draft,
+    ...draft.children.filter((child) => followsParent(child, draft)).flatMap(familyOf),
+  ];
+}
+
+function familyActivity(family: ReadonlyArray<Draft>): AgentActivity {
+  return family.reduce<AgentActivity>(
+    (best, { activity }) => (ACTIVITY_RANK[activity] < ACTIVITY_RANK[best] ? activity : best),
+    "idle",
+  );
+}
+
+/** Settled or archived with nothing left running or waiting on the user. */
+function isCleared(draft: Draft): boolean {
+  return draft.dormant && ACTIVITY_RANK[familyActivity(familyOf(draft))] > ACTIVITY_RANK.waiting;
+}
+
+/**
+ * Drops the threads `shows` turns down, with the agents that follow them. A fork or a delegated
+ * thread that stays when the thread it came from goes is a top-level thread of its own.
+ */
+function keepShown(roots: ReadonlyArray<Draft>, shows: (draft: Draft) => boolean): Draft[] {
+  const kept: Draft[] = [];
+  const visit = (draft: Draft, parent: Draft | null, parentShown: boolean): boolean => {
+    let shown = followsParent(draft, parent) ? parentShown : draft.shell === null || shows(draft);
+    const children = draft.children.filter((child) => visit(child, draft, shown));
+    // A thread from elsewhere is here only for what it started in this project.
+    if (draft.foreign && children.length === 0) shown = false;
+    if (shown) draft.children = children;
+    if (shown && !(parent !== null && parentShown)) kept.push(draft);
+    return shown && parent !== null && parentShown;
+  };
+  for (const root of roots) visit(root, null, false);
+  return kept;
+}
+
+function collectGroups(
+  drafts: Iterable<Draft>,
+  parentOf: (draft: Draft) => Draft | null,
+  hidden: ReadonlySet<string>,
+  projectId: string | null,
+): AgentGroup[] {
+  const families = new Map<string, { name: string | null; agents: Draft[] }>();
+  for (const draft of drafts) {
+    if (draft.shell === null || draft.foreign || followsParent(draft, parentOf(draft))) continue;
+    if (isCleared(draft)) continue;
+    const key = draft.shell.group?.id ?? ungroupedKey(projectId);
+    const entry = families.get(key) ?? { name: draft.shell.group?.name ?? null, agents: [] };
+    entry.agents.push(...familyOf(draft));
+    families.set(key, entry);
+  }
+  const groups = [...families].map(([key, { name, agents }]) => ({
+    key,
+    name,
+    hidden: hidden.has(key),
+    agentCount: agents.length,
+    activity: familyActivity(agents),
+  }));
+  if (groups.every((group) => group.name === null)) return [];
+  // By name, with the threads in no group last.
+  return groups.toSorted((a, b) => {
+    if (a.name === null || b.name === null) return a.name === null ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * The project's agents that are not settled. Settling a thread clears it and its subagents, unless
+ * one of them is still at work or needs the user.
+ */
 export function buildAgentGraph(input: {
   readonly shells: ReadonlyArray<EnvironmentThreadShell>;
   /** Threads outside the project are kept only when a project thread descends from them. */
   readonly projectId: string | null;
   readonly scope: AgentGraphScope;
+  /** Keys of the groups not to show. Ignored in a project where no thread is in a group. */
+  readonly hiddenGroups?: ReadonlySet<string>;
   readonly now: number;
 }): AgentGraph {
   const drafts = new Map<string, Draft>();
@@ -233,6 +341,7 @@ export function buildAgentGraph(input: {
       updatedAt: shell.updatedAt,
       parentKey: link?.parentKey ?? null,
       edgeKind: link?.kind ?? "child",
+      foreign: input.projectId !== null && shell.projectId !== input.projectId,
       children: [],
       subtreeRank: ACTIVITY_RANK[activity],
       subtreeUpdatedAt: shell.updatedAt,
@@ -302,10 +411,22 @@ export function buildAgentGraph(input: {
     }
     draft.children.sort(compareDrafts);
   };
-  for (const root of roots) finish(root);
-  roots.sort(compareDrafts);
+  const groups = collectGroups(
+    drafts.values(),
+    (draft) => (draft.parentKey === null ? null : (drafts.get(draft.parentKey) ?? null)),
+    input.hiddenGroups ?? new Set(),
+    input.projectId,
+  );
+  const hiddenKeys = new Set(groups.filter((group) => group.hidden).map((group) => group.key));
+  const keptRoots = keepShown(
+    roots,
+    (draft) =>
+      !isCleared(draft) && !hiddenKeys.has(draft.shell?.group?.id ?? ungroupedKey(input.projectId)),
+  );
+  for (const root of keptRoots) finish(root);
+  keptRoots.sort(compareDrafts);
 
-  const shownRoots = roots.filter((root) => {
+  const shownRoots = keptRoots.filter((root) => {
     if (input.scope === "all") return true;
     if (root.subtreeRank <= ACTIVITY_RANK.waiting) return true;
     if (input.scope === "active") return false;
@@ -320,7 +441,7 @@ export function buildAgentGraph(input: {
       counts[activity] += lane.counts[activity];
     }
   }
-  return { lanes, counts };
+  return { lanes, groups, counts };
 }
 
 /**

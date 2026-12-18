@@ -11,6 +11,7 @@ import {
   lastVisitedThread,
   resolveCompanionProject,
   togglePane,
+  ungroupedKey,
 } from "./agentGraph.logic";
 
 const NOW = Date.parse("2026-12-17T12:00:00.000Z");
@@ -184,6 +185,122 @@ describe("the agent graph", () => {
       now: NOW,
     });
     expect(nodesOf(graph)).toHaveLength(2);
+  });
+});
+
+describe("settled threads", () => {
+  const settled = { settledOverride: "settled", settledAt: "2026-12-17T11:30:00.000Z" };
+  const titles = (shells: ReadonlyArray<EnvironmentThreadShell>) =>
+    nodesOf(buildAgentGraph({ shells, projectId: "project-1", scope: "all", now: NOW }))
+      .map((node) => node.title)
+      .toSorted();
+
+  it("clears a settled or archived thread with the subagents it started", () => {
+    expect(
+      titles([
+        shell("done", settled),
+        child("done-sub", "done", "subagent"),
+        child("done-sub-sub", "done-sub", "subagent"),
+        shell("archived", { archivedAt: "2026-12-17T11:30:00.000Z" }),
+        shell("open"),
+      ]),
+    ).toEqual(["open"]);
+  });
+
+  it("keeps a finished subagent of a thread that is still open", () => {
+    expect(titles([shell("open"), child("sub", "open", "subagent", settled)])).toEqual([
+      "open",
+      "sub",
+    ]);
+  });
+
+  it("keeps a settled thread while an agent it started still works", () => {
+    expect(titles([shell("done", settled), child("busy", "done", "subagent", running)])).toEqual([
+      "busy",
+      "done",
+    ]);
+  });
+
+  it("gives a fork of a settled thread a lane of its own", () => {
+    const graph = buildAgentGraph({
+      shells: [shell("done", settled), child("fork", "done", "fork")],
+      projectId: "project-1",
+      scope: "all",
+      now: NOW,
+    });
+    expect(graph.lanes.map((lane) => lane.root.title)).toEqual(["fork"]);
+    expect(graph.lanes[0]!.root).toMatchObject({ edgeKind: null, x: 0, y: 0 });
+    expect(edgesOf(graph)).toEqual([]);
+  });
+
+  it("drops a thread from another project once what it started here is settled", () => {
+    expect(
+      titles([
+        shell("elsewhere", { projectId: "project-2" }),
+        child("here", "elsewhere", "fork", settled),
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe("thread groups", () => {
+  const cart = { group: { id: "g-cart", name: "Cart" } };
+  const auth = { group: { id: "g-auth", name: "Auth" } };
+  const shells = [
+    shell("cart-1", cart),
+    child("cart-sub", "cart-1", "subagent", running),
+    child("cart-fork", "cart-1", "fork", auth),
+    shell("auth-1", auth),
+    shell("loose"),
+    shell("auth-done", { ...auth, settledOverride: "settled" }),
+  ];
+  const graphWithout = (hidden: ReadonlyArray<string>, threads = shells) =>
+    buildAgentGraph({
+      shells: threads,
+      projectId: "project-1",
+      scope: "all",
+      hiddenGroups: new Set(hidden),
+      now: NOW,
+    });
+  const titles = (graph: AgentGraph) =>
+    nodesOf(graph)
+      .map((node) => node.title)
+      .toSorted();
+
+  it("lists every group with its open agents, the ungrouped threads last", () => {
+    expect(graphWithout(["g-cart"]).groups).toEqual([
+      { key: "g-auth", name: "Auth", hidden: false, agentCount: 2, activity: "idle" },
+      { key: "g-cart", name: "Cart", hidden: true, agentCount: 2, activity: "working" },
+      {
+        key: ungroupedKey("project-1"),
+        name: null,
+        hidden: false,
+        agentCount: 1,
+        activity: "idle",
+      },
+    ]);
+  });
+
+  it("hides a group with its subagents, but not a fork that is in another group", () => {
+    const graph = graphWithout(["g-cart"]);
+    expect(titles(graph)).toEqual(["auth-1", "cart-fork", "loose"]);
+    expect(graph.counts.working).toBe(0);
+    expect(titles(graphWithout(["g-auth"]))).toEqual(["cart-1", "cart-sub", "loose"]);
+  });
+
+  it("hides the threads in no group", () => {
+    expect(titles(graphWithout([ungroupedKey("project-1")]))).toEqual([
+      "auth-1",
+      "cart-1",
+      "cart-fork",
+      "cart-sub",
+    ]);
+  });
+
+  it("shows everything once no thread is in a group", () => {
+    const graph = graphWithout([ungroupedKey("project-1")], [shell("loose")]);
+    expect(graph.groups).toEqual([]);
+    expect(titles(graph)).toEqual(["loose"]);
   });
 });
 

@@ -1,9 +1,11 @@
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { AppWindowIcon, ExternalLinkIcon } from "lucide-react";
+import * as Schema from "effect/Schema";
 import { useState } from "react";
 
 import { isElectron } from "~/env";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
@@ -41,6 +43,11 @@ import {
 
 const NO_PRESENCE: ReturnType<typeof filePresence> = new Map();
 const PANES = ["files", "code", "agents"] as const;
+const HIDDEN_GROUPS_KEY = "t3code.companion.hiddenGroups";
+const HiddenGroups = Schema.Array(Schema.String);
+const NO_HIDDEN_GROUPS: ReadonlyArray<string> = [];
+/** Bounds what storage keeps for groups that no longer exist. */
+const MAX_HIDDEN_GROUPS = 200;
 
 /**
  * The companion, laid out as an editor: a project's files on the left, the open file in the middle,
@@ -62,6 +69,11 @@ export function CompanionView(props: {
     null,
   );
   const [scope, setScope] = useState<AgentGraphScope>("recent");
+  const [hiddenGroups, setHiddenGroups] = useLocalStorage(
+    HIDDEN_GROUPS_KEY,
+    NO_HIDDEN_GROUPS,
+    HiddenGroups,
+  );
   const [panes, setPanes] = useState<CompanionPanes>({ files: true, code: true, agents: true });
   const [mode, setMode] = useState<WorkspaceMode>({ side: "files", main: "edit" });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -76,13 +88,23 @@ export function CompanionView(props: {
     availableProjectIds: projects.map((project) => project.id),
   });
   const project = projects.find((candidate) => candidate.id === projectId) ?? null;
-  const graph = buildAgentGraph({ shells, projectId, scope, now });
+  const graph = buildAgentGraph({
+    shells,
+    projectId,
+    scope,
+    hiddenGroups: new Set(hiddenGroups),
+    now,
+  });
   const nodes = graph.lanes.flatMap((lane) => lane.nodes);
   const selected = nodes.find((node) => node.key === selectedKey) ?? null;
   // Until an agent is picked, the code is that of the thread the user had open last. It never
   // follows whichever agent is busiest: that would change the files under someone reading them.
+  // A picked agent keeps its files open after its thread is settled or its group is hidden.
   const shell =
     selected?.shell ??
+    shells.find(
+      (candidate) => candidate.projectId === projectId && threadNodeKey(candidate) === selectedKey,
+    ) ??
     lastVisitedThread(shells.filter((candidate) => candidate.projectId === projectId));
   const shown =
     selected ??
@@ -270,6 +292,12 @@ export function CompanionView(props: {
             activities={activities}
             scope={scope}
             onScopeChange={setScope}
+            onHideGroups={(keys, hidden) =>
+              setHiddenGroups((current) => {
+                const others = current.filter((key) => !keys.includes(key));
+                return hidden ? [...others, ...keys].slice(-MAX_HIDDEN_GROUPS) : others;
+              })
+            }
             selected={shown}
             onSelect={setSelectedKey}
             onOpenThread={openThread}
